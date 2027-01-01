@@ -8,13 +8,13 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::GdiPlus::{
-    DashCapFlat, FillModeAlternate, FlushIntentionSync, FontStyleRegular, GdipAddPathBezier, GdipAddPathPolygon, GdipCreateBitmapFromScan0,
+    DashCapFlat, FillModeAlternate, FlushIntentionSync, FontStyleRegular, GdipAddPathArc, GdipAddPathEllipse, GdipCreateBitmapFromScan0,
     GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1,
     GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
-    GdipDisposeImage, GdipDrawPath, GdipDrawString, GdipFillPath, GdipFlush, GdipGetImageGraphicsContext,
-    GdipMeasureString, GdipSetPenLineCap197819, GdipSetPenLineJoin, GdipSetSmoothingMode,
-    GdipSetTextRenderingHint, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBitmap, GpFont, GpGraphics, LineCapRound,
-    LineJoinRound, PointF, RectF, SmoothingModeAntiAlias, TextRenderingHintAntiAlias, UnitPixel,
+    GdipDisposeImage, GdipDrawPath, GdipDrawString, GdipFillEllipse, GdipFlush, GdipGetImageGraphicsContext,
+    GdipMeasureString, GdipSetPenLineCap197819, GdipSetSmoothingMode, GdipSetTextRenderingHint,
+    GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBitmap, GpFont, GpGraphics, LineCapRound,
+    RectF, SmoothingModeAntiAlias, TextRenderingHintAntiAlias, UnitPixel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -198,48 +198,50 @@ impl Picture {
         }
     }
 
-    /// The logo, with how much there is of its curve and of its triangle (0 to 1). The shapes are those of `icon/make.ps1`.
-    unsafe fn logo(&self, curve: f32, triangle: f32) {
-        let size = LOGO * self.scale / 92.0;
-        let (left, top) = (self.size.cx as f32 - (EDGE + LOGO) * self.scale, self.size.cy as f32 / 2.0);
-        // Tilted by 10 degrees.
-        let (sin, cos) = (-10f32).to_radians().sin_cos();
-        let at = |x: f32, y: f32| {
-            let (x, y) = (x - 64.0, y - 64.0);
-            PointF { X: left + (42.0 + x * cos - y * sin) * size, Y: top + (x * sin + y * cos) * size }
-        };
+    /// The camera-lens logo. `outer` and `inner` go from 0 to 1 as the parts come in.
+    unsafe fn logo(&self, outer: f32, inner: f32) {
+        let radius = LOGO * self.scale / 2.0;
+        let (cx, cy) = (self.size.cx as f32 - (EDGE + LOGO / 2.0) * self.scale, self.size.cy as f32 / 2.0);
         unsafe {
-            if curve > 0.0 {
-                // The first part of the whole curve is a curve too.
-                let mix = |a: (f32, f32), b: (f32, f32)| (a.0 + (b.0 - a.0) * curve, a.1 + (b.1 - a.1) * curve);
-                let [a, b, c, d] = [(37.0, 33.0), (32.33, 53.67), (32.33, 74.33), (37.0, 95.0)];
-                let (ab, bc, cd) = (mix(a, b), mix(b, c), mix(c, d));
-                let (abc, bcd) = (mix(ab, bc), mix(bc, cd));
-                let [a, b, c, d] = [a, ab, abc, mix(abc, bcd)].map(|(x, y)| at(x, y));
+            if outer > 0.0 {
+                let r = radius * (0.86 + 0.06 * outer.clamp(0.0, 1.0));
                 let (mut path, mut pen) = (std::ptr::null_mut(), std::ptr::null_mut());
                 GdipCreatePath(FillModeAlternate, &mut path);
-                GdipAddPathBezier(path, a.X, a.Y, b.X, b.Y, c.X, c.Y, d.X, d.Y);
-                GdipCreatePen1(0xFF000000 | self.logo.0, 19.0 * size, UnitPixel, &mut pen);
-                GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapFlat);
+                GdipAddPathEllipse(path, cx - r, cy - r, r * 2.0, r * 2.0);
+                GdipCreatePen1(0xFF000000 | self.logo.0, radius * 0.17, UnitPixel, &mut pen);
                 GdipDrawPath(self.graphics, pen, path);
                 GdipDeletePen(pen);
                 GdipDeletePath(path);
             }
-            if triangle > 0.0 {
-                let color = 0xFF000000 | self.logo.1;
-                let points = [at(59.0, 42.0), at(59.0 + 44.0 * triangle, 64.0), at(59.0, 86.0)];
-                let (mut path, mut pen, mut brush) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            if inner > 0.0 {
+                // The aperture ring inside the barrel.
+                let show = inner.clamp(0.0, 1.0);
+                let r = radius * 0.52 * (0.72 + 0.28 * show);
+                let (mut path, mut pen) = (std::ptr::null_mut(), std::ptr::null_mut());
                 GdipCreatePath(FillModeAlternate, &mut path);
-                GdipAddPathPolygon(path, points.as_ptr(), 3);
-                GdipCreateSolidFill(color, &mut brush);
-                GdipFillPath(self.graphics, brush as _, path);
-                // Makes its corners round.
-                GdipCreatePen1(color, 9.0 * size, UnitPixel, &mut pen);
-                GdipSetPenLineJoin(pen, LineJoinRound);
+                GdipAddPathEllipse(path, cx - r, cy - r, r * 2.0, r * 2.0);
+                GdipCreatePen1(0xFF000000 | self.logo.0, radius * 0.11, UnitPixel, &mut pen);
                 GdipDrawPath(self.graphics, pen, path);
                 GdipDeletePen(pen);
-                GdipDeleteBrush(brush as _);
                 GdipDeletePath(path);
+
+                // A bright reflection over the upper-left of the glass.
+                let ring = radius * 0.76;
+                GdipCreatePath(FillModeAlternate, &mut path);
+                GdipAddPathArc(path, cx - ring, cy - ring, ring * 2.0, ring * 2.0, 196.0, 62.0);
+                GdipCreatePen1(0xFF000000 | self.logo.1, radius * 0.10, UnitPixel, &mut pen);
+                GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapFlat);
+                GdipDrawPath(self.graphics, pen, path);
+                GdipDeletePen(pen);
+                GdipDeletePath(path);
+
+                // A small light in the pupil.
+                let dot = radius * 0.10 * show;
+                let (px, py) = (cx - radius * 0.22, cy - radius * 0.22);
+                let mut brush = std::ptr::null_mut();
+                GdipCreateSolidFill(0xFF000000 | self.logo.1, &mut brush);
+                GdipFillEllipse(self.graphics, brush as _, px - dot, py - dot, dot * 2.0, dot * 2.0);
+                GdipDeleteBrush(brush as _);
             }
         }
     }
