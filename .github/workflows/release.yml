@@ -130,19 +130,18 @@ jobs:
         if: failure()
         shell: pwsh
         run: |
-          $out = @()
-          $out += "run $env:GITHUB_RUN_ID commit $env:GITHUB_SHA"
-          foreach ($f in 'ci-failure.log','test.log','build.log','rating.log','e2e-console.log') { if (Test-Path $f) { $out += "=== $f ==="; $out += Get-Content $f -Tail 60 } }
-          $text = ($out -join "`n")
-          Set-Content -Path report.txt -Value $text -Encoding utf8
-          $small = if ($text.Length -gt 3500) { $text.Substring($text.Length - 3500) } else { $text }
-          Set-Content -Path report-small.txt -Value $small -Encoding utf8
-          curl.exe -sS --max-time 20 --data-binary "@report-small.txt" https://ntfy.sh/auroravision-ci-7f3k9x2
-          Copy-Item report.txt ci-failure.log -Force
-          $add = @('ci-failure.log')
-          foreach ($f in 'test.log','build.log','rating.log','e2e-console.log') { if (Test-Path $f) { $add += $f } }
+          $hdr = "run $env:GITHUB_RUN_ID commit $env:GITHUB_SHA"
+          $send = {
+            param($name, $lines)
+            $t = ($lines -join "`n")
+            if ($t.Length -gt 3500) { $t = $t.Substring($t.Length - 3500) }
+            Set-Content -Path report-part.txt -Value ("$hdr [$name]`n" + $t) -Encoding utf8
+            curl.exe -sS --max-time 20 --data-binary "@report-part.txt" https://ntfy.sh/auroravision-ci-7f3k9x2 | Out-Null
+          }
+          if (Test-Path ci-failure.log) { & $send 'ci-failure.log' (Get-Content ci-failure.log -Tail 60) }
+          foreach ($f in 'build.log','test.log','rating.log','e2e-console.log') { if (Test-Path $f) { & $send $f (Get-Content $f -Tail 60) } }
+          Copy-Item ci-failure.log ci-failure-keep.log -ErrorAction SilentlyContinue
           git config user.name 'Aurora CI'
           git config user.email 'ci@users.noreply.github.com'
-          git add -f $add
-          git commit -m "CI failure log for run $env:GITHUB_RUN_ID" --allow-empty
+          git commit --allow-empty -m "CI failure log for run $env:GITHUB_RUN_ID"
           git push -f origin HEAD:ci-status

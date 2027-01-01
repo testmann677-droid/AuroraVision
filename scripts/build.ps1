@@ -14,7 +14,7 @@ Copy-Item target\x86_64-pc-windows-gnullvm\release\aurora-vision.exe dist\Aurora
 $env:AURORA_PAYLOAD = (Resolve-Path dist\AuroraVision.exe).Path
 Push-Location installer
 try {
-    cargo build --release --locked
+    cargo build --release
     if ($LASTEXITCODE) { throw 'The installer build failed' }
 } finally {
     Pop-Location
