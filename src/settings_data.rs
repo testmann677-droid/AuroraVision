@@ -416,7 +416,7 @@ impl Layout {
 
     /// The picture of the clip that is being trimmed. What is under it needs the rest.
     fn trim_box(self) -> [i32; 4] {
-        let height = ((self.right() - LEFT) * 9 / 16).min(self.bottom() - 68 - 132);
+        let height = ((self.right() - LEFT) * 9 / 16).min(self.bottom() - 132 - 132);
         [LEFT, 132, self.right(), 132 + height]
     }
 
