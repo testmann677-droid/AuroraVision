@@ -219,8 +219,9 @@ fn uninstall_step(app: &App, step: usize) -> std::result::Result<bool, String> {
             let _ = std::fs::remove_dir_all(local_folder());
             if let Ok(exe) = std::env::current_exe() {
                 let path = exe.display().to_string();
-                let cmd = format!("/c ping 127.0.0.1 -n 2 > nul & del /f /q \"{path}\"");
-                let _ = hidden(Command::new("cmd").args(["/c", &cmd]));
+                let folder = exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                let cmd = format!("ping 127.0.0.1 -n 2 > nul & del /f /q \"{path}\" & rmdir \"{folder}\"");
+                let _ = Command::new("cmd").args(["/c", &cmd]).spawn();
             }
         }
         _ => return Ok(false),
@@ -639,6 +640,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM,
                             let finished = advance(&mut a);
                             if finished {
                                 a.progress = 1.0;
+                                a.page = if a.uninstall { Page::Removed } else { Page::Done };
                             }
                         }
                     }

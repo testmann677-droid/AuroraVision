@@ -18,6 +18,7 @@ public static class Native {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int SystemParametersInfo(int action, int param, string text, int winIni);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
     public static void Chord(byte mod, byte vk) {
         keybd_event(mod, 0, 0, UIntPtr.Zero);
         System.Threading.Thread.Sleep(80);
@@ -131,7 +132,11 @@ try {
     $win = Wait-Window 'AuroraVision' 20
     Check 'portable app opens its window' ($null -ne $win) ''
     if (-not $win) { throw 'The Aurora Vision window did not open' }
-    $app = $win.MainWindowHandle
+    $app = [IntPtr]::Zero
+    for ($i = 0; $i -lt 60 -and $app -eq [IntPtr]::Zero; $i++) {
+        $app = [Native]::FindWindowW('AuroraVisionSettings', $null)
+        if ($app -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 250 }
+    }
     [void][Native]::SetForegroundWindow($app)
     Start-Sleep -Milliseconds 1200
     $pages = @(@('01-recording', 82), @('02-clips', 120), @('03-screenshots', 158), @('04-audio', 196), @('05-hotkeys', 234), @('06-settings', 272), @('07-help', 310))
@@ -198,7 +203,11 @@ try {
     $iwin = Wait-Window 'AuroraVision-Setup' 20
     Check 'setup opens its window' ($null -ne $iwin) ''
     if (-not $iwin) { throw 'The setup window did not open' }
-    $inst = $iwin.MainWindowHandle
+    $inst = [IntPtr]::Zero
+    for ($i = 0; $i -lt 60 -and $inst -eq [IntPtr]::Zero; $i++) {
+        $inst = [Native]::FindWindowW('AuroraVisionSetup', $null)
+        if ($inst -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 250 }
+    }
     [void][Native]::SetForegroundWindow($inst)
     Start-Sleep -Milliseconds 1800
     Shot '10-installer-welcome'
