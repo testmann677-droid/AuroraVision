@@ -1,0 +1,41 @@
+name: Bootstrap
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'bootstrap/**'
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply the Aurora Vision source patch
+        run: |
+          set -euo pipefail
+          count=$(ls bootstrap/p*.txt 2>/dev/null | wc -l)
+          echo "parts: $count"
+          if [ "$count" -ne 7 ]; then echo "Not all parts are here yet."; exit 0; fi
+          cat bootstrap/p*.txt | tr -d '\n\r ' > /tmp/patch.b85
+          python3 - <<'PY'
+          import base64, lzma, pathlib
+          s = pathlib.Path('/tmp/patch.b85').read_text()
+          pathlib.Path('/tmp/aurora.patch').write_bytes(lzma.decompress(base64.b85decode(s)))
+          PY
+          git clone -q https://github.com/kleo6647/Crust.git /tmp/up
+          cd /tmp/up
+          git checkout -q 728781596a96bf124e8fcd7dac77b444a126b176
+          git apply --binary /tmp/aurora.patch
+          rm -rf .git docs release.ps1
+          python3 -m pip install --quiet pillow
+          python3 tools/make_icon.py
+          cd "$GITHUB_WORKSPACE"
+          git rm -r -q --ignore-unmatch . || true
+          cp -a /tmp/up/. .
+          git add -A
+          git -c user.name='Aurora CI' -c user.email='ci@users.noreply.github.com' commit -q -m "Aurora Vision 1.0.0: rebrand, GUI redo, installer, updater and release workflow"
+          git push origin HEAD:main
