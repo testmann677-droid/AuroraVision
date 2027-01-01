@@ -42,6 +42,11 @@ public static class Native {
         keybd_event(vk, 0, 2, UIntPtr.Zero);
         keybd_event(mod, 0, 2, UIntPtr.Zero);
     }
+    public static int[] WindowRect(IntPtr hwnd) {
+        RECT r;
+        if (GetWindowRect(hwnd, out r)) { return new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top }; }
+        return new int[] { 0, 0, 0, 0 };
+    }
 }
 "@
 
@@ -78,9 +83,7 @@ function Shot($name) {
     Say "shot $name ($($b.Width)x$($b.Height))"
 }
 function Rect($p) {
-    $r = New-Object Native+RECT
-    [void][Native]::GetWindowRect($p.MainWindowHandle, [ref]$r)
-    return $r
+    return [Native]::WindowRect($p.MainWindowHandle)
 }
 function MakeSampleVideo($path, $seconds = 8) {
     New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null
@@ -145,8 +148,8 @@ try {
     [void][Native]::SetForegroundWindow($win.MainWindowHandle)
     Start-Sleep -Milliseconds 900
     $r = Rect $win
-    Say ("window at {0},{1} {2}x{3}" -f $r.Left, $r.Top, ($r.Right - $r.Left), ($r.Bottom - $r.Top))
-    $x0 = $r.Left; $y0 = $r.Top
+    Say ("window at {0},{1} {2}x{3}" -f $r[0], $r[1], $r[2], $r[3])
+    $x0 = $r[0]; $y0 = $r[1]
     $pages = @(@('01-recording', 82), @('02-clips', 120), @('03-screenshots', 158), @('04-audio', 196), @('05-hotkeys', 234), @('06-settings', 272), @('07-help', 310))
     foreach ($pg in $pages) {
         [void][Native]::Hover($x0 + 70, $y0 + $pg[1])
@@ -168,7 +171,9 @@ try {
     [void][Native]::Click($x0 + 70, $y0 + 82)
     Start-Sleep -Milliseconds 500
     [void][Native]::Click($x0 + 590, $y0 + 28)
-    Start-Sleep -Milliseconds 1000
+    Start-Sleep -Milliseconds 1200
+    $stillOpen = [Native]::WindowRect($win.MainWindowHandle)
+    Check 'settings window closes to the tray' (($stillOpen[2] -eq 0) -or (-not $win.HasExited -and $win.MainWindowHandle -eq 0)) "rect=$($stillOpen[2])x$($stillOpen[3])"
     Check 'app stays in the tray after the window closes' ((Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) -ne $null) ''
 
     # Hotkeys: Ctrl+F9 record on/off, Ctrl+F11 screenshot, Ctrl+F10 replay.
@@ -183,10 +188,9 @@ try {
     $afterFiles = @(Get-ChildItem -Recurse -File (Join-Path $portable 'Recordings') -ErrorAction SilentlyContinue)
     $newFiles = @($afterFiles | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-2) -and ($_.Extension -in '.mp4', '.png', '.m4a', '.wav') })
     $logFile = Join-Path $portable 'log.txt'
-    $logText = if (Test-Path $logFile) { Get-Content $logFile -Raw } else { '' }
     Say ("new files after hotkeys: " + (($newFiles | ForEach-Object { $_.Name }) -join ', '))
     Check 'recording hotkey starts and saves a recording' ([bool]($newFiles | Where-Object { $_.Name -match 'recording' })) ''
-    Check 'screenshot hotkey saves a PNG' ([bool]($newFiles | Where-Object { $_.Extension -eq '.png' -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-2) -and $_.Name -notmatch '21-06-10' })) ''
+    Check 'screenshot hotkey saves a PNG' ([bool]($newFiles | Where-Object { $_.Extension -eq '.png' -and $_.Name -notmatch '21-06-10' })) ''
     Check 'replay hotkey saves a replay' ([bool]($newFiles | Where-Object { $_.Name -match 'Replay' })) ''
     Copy-Item $logFile (Join-Path $Dist 'e2e-portable-log.txt') -ErrorAction SilentlyContinue
     # Tray picture of the state: open the settings again with a second start.
@@ -208,19 +212,19 @@ try {
     $setup = Join-Path $Dist 'AuroraVision-Setup.exe'
     Say 'starting Aurora Vision Setup'
     $ip = Start-Process -FilePath $setup -PassThru
-    $iwin = Wait-Window 'aurora-setup' 20
+    $iwin = Wait-Window 'AuroraVision-Setup' 20
     Check 'setup opens its window' ($null -ne $iwin) ''
     if (-not $iwin) { throw 'The setup window did not open' }
     [void][Native]::SetForegroundWindow($iwin.MainWindowHandle)
     Start-Sleep -Milliseconds 900
     $ir = Rect $iwin
-    Say ("setup window at {0},{1} {2}x{3}" -f $ir.Left, $ir.Top, ($ir.Right - $ir.Left), ($ir.Bottom - $ir.Top))
+    Say ("setup window at {0},{1} {2}x{3}" -f $ir[0], $ir[1], $ir[2], $ir[3])
     Shot '10-installer-welcome'
-    $scale = ($ir.Right - $ir.Left) / 580.0
-    [void][Native]::Hover([int]($ir.Left + 432 * $scale + 50 * $scale), [int]($ir.Top + 330 * $scale + 19 * $scale))
+    $scale = $ir[2] / 580.0
+    [void][Native]::Hover([int]($ir[0] + 432 * $scale + 50 * $scale), [int]($ir[1] + 330 * $scale + 19 * $scale))
     Start-Sleep -Milliseconds 250
     Shot '11-installer-hover'
-    [void][Native]::Click([int]($ir.Left + 432 * $scale + 58 * $scale), [int]($ir.Top + 330 * $scale + 19 * $scale))
+    [void][Native]::Click([int]($ir[0] + 432 * $scale + 58 * $scale), [int]($ir[1] + 330 * $scale + 19 * $scale))
     Start-Sleep -Milliseconds 700
     Shot '12-installer-installing'
     Start-Sleep -Milliseconds 2400
@@ -233,7 +237,7 @@ try {
     $startLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Aurora Vision.lnk'
     Check 'desktop and Start Menu shortcuts exist' ((Test-Path $deskLnk) -and (Test-Path $startLnk)) ''
     # Finish launches the installed app.
-    [void][Native]::Click([int]($ir.Left + 432 * $scale + 58 * $scale), [int]($ir.Top + 330 * $scale + 19 * $scale))
+    [void][Native]::Click([int]($ir[0] + 432 * $scale + 58 * $scale), [int]($ir[1] + 330 * $scale + 19 * $scale))
     Start-Sleep -Seconds 3
     $running = Get-Process -Name 'AuroraVision' -ErrorAction SilentlyContinue
     Check 'installed app runs after setup' ($null -ne $running) ''
@@ -288,7 +292,7 @@ try {
     $results.error = $_.Exception.Message
     Copy-Item $log (Join-Path $Dist 'ci-failure.log') -ErrorAction SilentlyContinue
 } finally {
-    Get-Process -Name 'AuroraVision', 'aurora-setup' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process -Name 'AuroraVision', 'AuroraVision-Setup' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     $json = $results | ConvertTo-Json -Depth 6
     $json | Set-Content (Join-Path $Dist 'e2e-result.json')
     $json | Set-Content (Join-Path $Dist 'e2e.log')

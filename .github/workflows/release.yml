@@ -23,7 +23,6 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
           fetch-depth: 0
       - name: Install Rust
         shell: pwsh
@@ -68,6 +67,18 @@ jobs:
             Get-Content e2e-console.log -Tail 80 -ErrorAction SilentlyContinue | Out-File ci-failure.log -Append
             Get-Content dist\e2e.log -ErrorAction SilentlyContinue | Out-File ci-failure.log -Append
             throw
+          }
+      - name: Save screenshots to ci-shots branch
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path dist\screenshots) {
+            git config user.name 'Aurora CI'
+            git config user.email 'ci@users.noreply.github.com'
+            git checkout -B ci-shots
+            git add -f dist/screenshots dist/e2e-result.json
+            git commit -m "Screenshots from run $env:GITHUB_RUN_ID" --allow-empty -q
+            git push -f origin ci-shots
           }
       - name: Rate screenshots
         shell: pwsh
@@ -139,10 +150,10 @@ jobs:
           $send = {
             param($name, $lines)
             $t = ($lines -join "`n")
-            if ($t.Length -gt 3500) { $t = $t.Substring($t.Length - 3500) }
+            if ($t.Length -gt 3400) { $t = $t.Substring($t.Length - 3400) }
             Set-Content -Path report-part.txt -Value ("$hdr [$name]`n" + $t) -Encoding utf8
             curl.exe -sS --max-time 20 --data-binary "@report-part.txt" https://ntfy.sh/auroravision-ci-7f3k9x2 | Out-Null
-            Start-Sleep -Milliseconds 1100
+            Start-Sleep -Milliseconds 1200
           }
           if (Test-Path ci-failure.log) { & $send 'ci-failure.log' (Get-Content ci-failure.log -Tail 80) }
           foreach ($f in 'rating.log','e2e-console.log','build.log','test.log') { if (Test-Path $f) { & $send $f (Get-Content $f -Tail 60) } }
