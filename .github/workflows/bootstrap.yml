@@ -30,6 +30,7 @@ jobs:
           git clone -q https://github.com/kleo6647/Crust.git /tmp/up
           cd /tmp/up
           git checkout -q 728781596a96bf124e8fcd7dac77b444a126b176
+          rm -f README.md
           git apply --binary /tmp/aurora.patch
           rm -rf .git docs release.ps1
           python3 -m pip install --quiet pillow
