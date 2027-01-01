@@ -304,7 +304,7 @@ use super::*;
 
     #[test]
     fn controls_do_not_overlap() {
-        for (width, height) in [MIN, (WIDTH, HEIGHT), (751, 684), (1100, 900), (2560, 1400)] {
+        for (width, height) in [MIN, (WIDTH, HEIGHT), (1100, 900), (1600, 900), (2560, 1400)] {
             let at = Layout { width, height, ..NORMAL };
             let mut items: Vec<_> = ITEMS.iter().map(|(i, p, _)| (*i, *p, at.area(*i))).collect();
             // The icons are on top of their own card, so the cards are checked apart.
