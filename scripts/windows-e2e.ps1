@@ -18,7 +18,7 @@ public static class Native {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int SystemParametersInfo(int action, int param, string text, int winIni);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW", ExactSpelling = true)] public static extern IntPtr FindWindowW(string cls, string title);
     public static void Chord(byte mod, byte vk) {
         keybd_event(mod, 0, 0, UIntPtr.Zero);
         System.Threading.Thread.Sleep(80);
@@ -50,14 +50,23 @@ function Check($name, $ok, $detail = '') {
     $results.checks += [ordered]@{ name = $name; ok = [bool]$ok; detail = "$detail" }
     Say ("{0}: {1} {2}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $name, $detail)
 }
-function Wait-Window($name, $seconds = 20) {
+function Wait-ProcessWindow($name, $seconds = 20) {
     $end = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $end) {
-        $p = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-        if ($p) { Start-Sleep -Milliseconds 700; return $p }
+        $p = Get-Process -Name $name -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($p) { Start-Sleep -Milliseconds 500; return $p }
         Start-Sleep -Milliseconds 250
     }
     return $null
+}
+function Wait-Class($class, $seconds = 20) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $end) {
+        $h = [Native]::FindWindowW($class, [NullString]::Value)
+        if ($h -ne [IntPtr]::Zero) { Start-Sleep -Milliseconds 700; return $h }
+        Start-Sleep -Milliseconds 250
+    }
+    return [IntPtr]::Zero
 }
 function Shot($name) {
     Start-Sleep -Milliseconds 450
@@ -122,21 +131,17 @@ try {
     $desk = Join-Path $portable 'Recordings\Desktop'
     MakeSampleVideo (Join-Path $game 'VALORANT 2027-01-01 14-22-08.mp4')
     MakeSampleVideo (Join-Path $desk 'Desktop 2026-12-31 21-05-44.mp4') 5
-    $shotDir = Join-Path $portable 'Recordings\Desktop'
     $bmp = New-Object Drawing.Bitmap 640, 360
     $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::FromArgb(24, 24, 28)); $g.Dispose()
-    $bmp.Save((Join-Path $shotDir 'Desktop 2026-12-31 21-06-10.png'), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    $bmp.Save((Join-Path $desk 'Desktop 2026-12-31 21-06-10.png'), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
 
     Say 'starting portable Aurora Vision'
     $proc = Start-Process -FilePath (Join-Path $portable 'AuroraVision.exe') -WorkingDirectory $portable -PassThru
-    $win = Wait-Window 'AuroraVision' 20
-    Check 'portable app opens its window' ($null -ne $win) ''
-    if (-not $win) { throw 'The Aurora Vision window did not open' }
-    $app = [IntPtr]::Zero
-    for ($i = 0; $i -lt 60 -and $app -eq [IntPtr]::Zero; $i++) {
-        $app = [Native]::FindWindowW('AuroraVisionSettings', $null)
-        if ($app -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 250 }
-    }
+    $win = Wait-ProcessWindow 'AuroraVision' 20
+    $app = Wait-Class 'AuroraVisionSettings' 20
+    Say "app hwnd $app (process window $($win -ne $null))"
+    Check 'portable app opens its window' ($app -ne [IntPtr]::Zero) "$app"
+    if ($app -eq [IntPtr]::Zero) { throw 'The Aurora Vision window did not open' }
     [void][Native]::SetForegroundWindow($app)
     Start-Sleep -Milliseconds 1200
     $pages = @(@('01-recording', 82), @('02-clips', 120), @('03-screenshots', 158), @('04-audio', 196), @('05-hotkeys', 234), @('06-settings', 272), @('07-help', 310))
@@ -200,14 +205,11 @@ try {
     $setup = Join-Path $Dist 'AuroraVision-Setup.exe'
     Say 'starting Aurora Vision Setup'
     $ip = Start-Process -FilePath $setup -PassThru
-    $iwin = Wait-Window 'AuroraVision-Setup' 20
-    Check 'setup opens its window' ($null -ne $iwin) ''
-    if (-not $iwin) { throw 'The setup window did not open' }
-    $inst = [IntPtr]::Zero
-    for ($i = 0; $i -lt 60 -and $inst -eq [IntPtr]::Zero; $i++) {
-        $inst = [Native]::FindWindowW('AuroraVisionSetup', $null)
-        if ($inst -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 250 }
-    }
+    $iwin = Wait-ProcessWindow 'AuroraVision-Setup' 20
+    $inst = Wait-Class 'AuroraVisionSetup' 20
+    Say "setup hwnd $inst"
+    Check 'setup opens its window' ($inst -ne [IntPtr]::Zero) "$inst"
+    if ($inst -eq [IntPtr]::Zero) { throw 'The setup window did not open' }
     [void][Native]::SetForegroundWindow($inst)
     Start-Sleep -Milliseconds 1800
     Shot '10-installer-welcome'
@@ -260,8 +262,10 @@ try {
     New-Item -ItemType Directory -Force -Path $clipsOut | Out-Null
     Copy-Item (Join-Path $desk 'Desktop 2026-12-31 21-05-44.mp4') (Join-Path $clipsOut 'Desktop 2027-01-01 17-50-00.mp4') -ErrorAction SilentlyContinue
     $uninst = Join-Path $env:ProgramFiles 'AuroraVision\Uninstall.exe'
-    Start-Process -FilePath $uninst -ArgumentList '--uninstall', '--silent' -PassThru -Wait | Out-Null
-    Start-Sleep -Seconds 4
+    if (Test-Path $uninst) {
+        Start-Process -FilePath $uninst -ArgumentList '--uninstall', '--silent' -PassThru -Wait | Out-Null
+    }
+    Start-Sleep -Seconds 5
     $regGone = -not (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AuroraVision')
     $filesGone = -not (Test-Path $installedExe)
     $dirGone = -not (Test-Path (Join-Path $env:ProgramFiles 'AuroraVision'))
@@ -276,20 +280,18 @@ try {
     $silentOk = (Test-Path (Join-Path $testDir 'AuroraVision.exe')) -and (Test-Path (Join-Path $testDir 'Uninstall.exe'))
     Check 'silent install works' $silentOk $testDir
     Start-Process -FilePath (Join-Path $testDir 'Uninstall.exe') -ArgumentList '--uninstall', '--silent' -PassThru -Wait -ErrorAction SilentlyContinue | Out-Null
-    Start-Sleep -Seconds 4
+    Start-Sleep -Seconds 5
     Check 'silent uninstall removes the folder' (-not (Test-Path $testDir)) ''
     $results.ok = (@($results.checks | Where-Object { -not $_.ok }).Count -eq 0)
 } catch {
     Say ("ERROR: " + $_.Exception.Message + " at line " + $_.InvocationInfo.ScriptLineNumber)
     $results.ok = $false
     $results.error = $_.Exception.Message
-    Copy-Item $log (Join-Path $Dist 'ci-failure.log') -ErrorAction SilentlyContinue
 } finally {
     Get-Process -Name 'AuroraVision', 'AuroraVision-Setup' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     $json = $results | ConvertTo-Json -Depth 6
     $json | Set-Content (Join-Path $Dist 'e2e-result.json')
-    $json | Set-Content (Join-Path $Dist 'e2e.log')
+    Copy-Item $log (Join-Path $Dist 'e2e.log') -ErrorAction SilentlyContinue
     Write-Host $json
-    if (Test-Path (Join-Path $Dist 'ci-failure.log')) { Copy-Item (Join-Path $Dist 'ci-failure.log') (Join-Path $PSScriptRoot '..\ci-failure.log') -ErrorAction SilentlyContinue }
     if (-not $results.ok) { exit 1 }
 }
