@@ -202,7 +202,9 @@ fn folder_of(path: &Path) -> &Path {
 
 /// Clips next to the exe for a portable copy, and in Videos for the installed app.
 fn default_output(base: &Path) -> PathBuf {
-    if base.join("installed.txt").exists()
+    let installed = base.join("installed.txt").exists()
+        || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("installed.txt").exists())).unwrap_or(false);
+    if installed
         && let Some(home) = std::env::var_os("USERPROFILE")
     {
         return PathBuf::from(home).join("Videos").join("AuroraVision");
