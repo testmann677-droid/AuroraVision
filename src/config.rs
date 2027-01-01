@@ -251,7 +251,7 @@ fn defaults(base: &Path) -> Config {
         auto_on_off: false,
         output: default_output(base),
         desktop_folder: false,
-        window_size: (620, 684),
+        window_size: (1000, 800),
     }
 }
 
