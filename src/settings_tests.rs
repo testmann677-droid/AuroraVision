@@ -322,10 +322,10 @@ use super::*;
                 assert!(inside && *l >= LEFT + INSET && *r <= at.right() - INSET, "{i:?} is not in a row");
             }
             // The ends of a clip stay apart, also when they are at the same place.
-            let trimming = Layout { cut: (0.5, 0.5), ..at };
+            let trimming = Layout { cut: (0.5, 0.5), footer: false, ..at };
             let areas = [TrimStart, TrimStop, TrimBack, TrimSave].map(|i| trimming.area(i));
             assert!(areas[0][2] <= areas[1][0] && areas[2][2] <= areas[3][0] && areas[1][3] <= areas[2][1]);
-            assert!(trimming.trim_box()[3] > 200 && areas[3][3] <= at.bottom());
+            assert!(trimming.trim_box()[3] > 200 && areas[3][3] <= trimming.bottom());
             // What can be done with chosen clips fits under them, and Select above them.
             let areas = [SelectAll, SelectStop, DeleteSelected].map(|i| at.area(i));
             assert!(areas[0][0] >= LEFT + 80 && areas[0][2] <= areas[1][0] && areas[1][2] <= areas[2][0] && areas[2][3] <= height && areas[0][1] >= at.bottom());
