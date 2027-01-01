@@ -17,30 +17,14 @@ jobs:
           import pathlib
           p = pathlib.Path('src/config.rs')
           s = p.read_text()
-          old = '''fn default_output(base: &Path) -> PathBuf {
-              if base.join("installed.txt").exists()
-                  && let Some(home) = std::env::var_os("USERPROFILE")
-              {
-                  return PathBuf::from(home).join("Videos").join("AuroraVision");
-              }
-              base.join("Recordings")
-          }'''.replace('\n    ', '\n')
-          new = '''fn default_output(base: &Path) -> PathBuf {
-              let installed = base.join("installed.txt").exists()
-                  || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("installed.txt").exists())).unwrap_or(false);
-              if installed
-                  && let Some(home) = std::env::var_os("USERPROFILE")
-              {
-                  return PathBuf::from(home).join("Videos").join("AuroraVision");
-              }
-              base.join("Recordings")
-          }'''.replace('\n    ', '\n')
+          old = 'fn default_output(base: &Path) -> PathBuf {\n    if base.join("installed.txt").exists()\n'
+          new = 'fn default_output(base: &Path) -> PathBuf {\n    let installed = base.join("installed.txt").exists()\n        || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("installed.txt").exists())).unwrap_or(false);\n    if installed\n'
           assert old in s, 'default_output anchor'
           p.write_text(s.replace(old, new))
           PY
           git config user.name 'Aurora CI'
           git config user.email 'ci@users.noreply.github.com'
           git add src/config.rs
-          git commit -q -m 'Installed app saves clips to Videos\\AuroraVision'
+          git commit -q -m 'Installed app saves clips to Videos AuroraVision'
           git push origin HEAD:main
           echo "PATCHED4 $(git rev-parse HEAD)" | curl -sS --data-binary @- https://ntfy.sh/auroravision-ci-7f3k9x2 || true
