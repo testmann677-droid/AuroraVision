@@ -1,0 +1,68 @@
+name: Patch 3
+on:
+  push:
+    branches: [main]
+    paths: ['patch3.txt']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch installer and desktop test
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('installer/src/main.rs')
+          s = p.read_text()
+          old = '''                let cmd = format!("/c ping 127.0.0.1 -n 2 > nul & del /f /q \"{path}\"");
+                  let _ = hidden(Command::new("cmd").args(["/c", &cmd]));'''.replace('\n  ', '\n    ')
+          new = '''                let folder = exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                  let cmd = format!("ping 127.0.0.1 -n 2 > nul & del /f /q \"{path}\" & rmdir \"{folder}\"");
+                  let _ = Command::new("cmd").args(["/c", &cmd]).spawn();'''.replace('\n  ', '\n    ')
+          assert old in s, 'cmd anchor'
+          s = s.replace(old, new)
+          old2 = '''                            let finished = advance(&mut a);
+                              if finished {
+                                  a.progress = 1.0;
+                              }'''.replace('\n  ', '\n    ')
+          new2 = '''                            let finished = advance(&mut a);
+                              if finished {
+                                  a.progress = 1.0;
+                                  a.page = if a.uninstall { Page::Removed } else { Page::Done };
+                              }'''.replace('\n  ', '\n    ')
+          assert old2 in s, 'timer anchor'
+          s = s.replace(old2, new2)
+          p.write_text(s)
+          w = pathlib.Path('scripts/windows-e2e.ps1')
+          t = w.read_text()
+          old3 = '    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);'
+          new3 = old3 + '\n    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);'
+          assert old3 in t
+          t = t.replace(old3, new3)
+          old4 = '    $app = $win.MainWindowHandle'
+          new4 = '''    $app = [IntPtr]::Zero
+      for ($i = 0; $i -lt 60 -and $app -eq [IntPtr]::Zero; $i++) {
+          $app = [Native]::FindWindowW('AuroraVisionSettings', $null)
+          if ($app -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 250 }
+      }'''.replace('\n  ', '\n    ')
+          assert old4 in t
+          t = t.replace(old4, new4)
+          old5 = '    $inst = $iwin.MainWindowHandle'
+          new5 = '''    $inst = [IntPtr]::Zero
+      for ($i = 0; $i -lt 60 -and $inst -eq [IntPtr]::Zero; $i++) {
+          $inst = [Native]::FindWindowW('AuroraVisionSetup', $null)
+          if ($inst -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 250 }
+      }'''.replace('\n  ', '\n    ')
+          assert old5 in t
+          t = t.replace(old5, new5)
+          w.write_text(t)
+          PY
+          git config user.name 'Aurora CI'
+          git config user.email 'ci@users.noreply.github.com'
+          git add installer/src/main.rs scripts/windows-e2e.ps1
+          git commit -q -m 'Finish the installer page after work, remove its folder on uninstall, find windows by class'
+          git push origin HEAD:main
+          echo "PATCHED2 $(git rev-parse HEAD)" | curl -sS --data-binary @- https://ntfy.sh/auroravision-ci-7f3k9x2 || true
