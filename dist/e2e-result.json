@@ -1,0 +1,119 @@
+{
+  "started": "2027-01-01T18:55:08",
+  "checks": [
+    {
+      "name": "portable app opens its window",
+      "ok": true,
+      "detail": "589862"
+    },
+    {
+      "name": "trim page opens for a real clip",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "settings window closes to the tray",
+      "ok": true,
+      "detail": "alive=False"
+    },
+    {
+      "name": "app stays in the tray after the window closes",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "recording hotkey starts and saves a recording",
+      "ok": false,
+      "detail": ""
+    },
+    {
+      "name": "screenshot hotkey saves a PNG",
+      "ok": false,
+      "detail": ""
+    },
+    {
+      "name": "replay hotkey saves a replay",
+      "ok": false,
+      "detail": ""
+    },
+    {
+      "name": "setup opens its window",
+      "ok": true,
+      "detail": "196916"
+    },
+    {
+      "name": "installer puts the app, marker and uninstaller in Program Files",
+      "ok": true,
+      "detail": "C:\\Program Files\\AuroraVision"
+    },
+    {
+      "name": "uninstall entry exists",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "desktop and Start Menu shortcuts exist",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "installed app runs after setup",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "installed app writes settings to LOCALAPPDATA",
+      "ok": true,
+      "detail": "C:\\Users\\runneradmin\\AppData\\Local\\AuroraVision\\config.txt"
+    },
+    {
+      "name": "installed app saves clips to Videos\\AuroraVision",
+      "ok": false,
+      "detail": ""
+    },
+    {
+      "name": "installed app records or captures with hotkeys",
+      "ok": false,
+      "detail": ""
+    },
+    {
+      "name": "uninstall removes app, folder, shortcuts, registry entry and settings",
+      "ok": false,
+      "detail": "reg=True files=True dir=False links=True settings=True"
+    },
+    {
+      "name": "clips stay after uninstall",
+      "ok": true,
+      "detail": "C:\\Users\\runneradmin\\Videos\\AuroraVision"
+    },
+    {
+      "name": "silent install works",
+      "ok": true,
+      "detail": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\aurora-e2e-a851bfc9\\SilentInstall"
+    },
+    {
+      "name": "silent uninstall removes the folder",
+      "ok": false,
+      "detail": ""
+    }
+  ],
+  "screenshots": [
+    "01-recording",
+    "02-clips",
+    "03-screenshots",
+    "04-audio",
+    "05-hotkeys",
+    "06-settings",
+    "07-help",
+    "08-trim",
+    "09-recording-live",
+    "10-installer-welcome",
+    "11-installer-hover",
+    "12-installer-installing",
+    "13-installer-done"
+  ],
+  "hotkeys": "hotkey window messages",
+  "idleMb": 32.8,
+  "idleCpu": 3531.0,
+  "ok": false
+}
