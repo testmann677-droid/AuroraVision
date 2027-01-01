@@ -127,20 +127,20 @@ jobs:
       - name: Publish failure log for the maintainer
         if: failure()
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
+          $out = @()
+          $out += "run $env:GITHUB_RUN_ID commit $env:GITHUB_SHA"
+          foreach ($f in 'ci-failure.log','test.log','build.log','rating.log','e2e-console.log') { if (Test-Path $f) { $out += "=== $f ==="; $out += Get-Content $f -Tail 60 } }
+          $text = ($out -join "`n")
+          Set-Content -Path report.txt -Value $text -Encoding utf8
+          $small = if ($text.Length -gt 3500) { $text.Substring($text.Length - 3500) } else { $text }
+          Set-Content -Path report-small.txt -Value $small -Encoding utf8
+          curl.exe -sS --max-time 20 --data-binary "@report-small.txt" https://ntfy.sh/auroravision-ci-7f3k9x2
+          Copy-Item report.txt ci-failure.log -Force
+          $add = @('ci-failure.log')
+          foreach ($f in 'test.log','build.log','rating.log','e2e-console.log') { if (Test-Path $f) { $add += $f } }
           git config user.name 'Aurora CI'
           git config user.email 'ci@users.noreply.github.com'
-          if (-not (Test-Path ci-failure.log)) { "The job failed before the scripts wrote a log." | Out-File ci-failure.log }
-          "Run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" | Out-File ci-failure.log -Append
-          "Commit: $env:GITHUB_SHA" | Out-File ci-failure.log -Append
-          if (Test-Path test.log) { "`n--- test.log ---" | Out-File ci-failure.log -Append; Get-Content test.log -Tail 120 | Out-File ci-failure.log -Append }
-          if (Test-Path build.log) { "`n--- build.log ---" | Out-File ci-failure.log -Append; Get-Content build.log -Tail 60 | Out-File ci-failure.log -Append }
-          if (Test-Path rating.log) { "`n--- rating.log ---" | Out-File ci-failure.log -Append; Get-Content rating.log -Tail 40 | Out-File ci-failure.log -Append }
-          curl.exe -sS --data-binary "@ci-failure.log" https://ntfy.sh/auroravision-ci-7f3k9x2 | Out-Null
-          git checkout -B ci-status
-          git add -f ci-failure.log
-          foreach ($f in 'test.log','build.log','rating.log','e2e-console.log') { if (Test-Path $f) { git add -f $f } }
+          git add -f $add
           git commit -m "CI failure log for run $env:GITHUB_RUN_ID" --allow-empty
-          git push -f origin ci-status
+          git push -f origin HEAD:ci-status
