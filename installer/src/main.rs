@@ -220,7 +220,7 @@ fn uninstall_step(app: &App, step: usize) -> std::result::Result<bool, String> {
             if let Ok(exe) = std::env::current_exe() {
                 let path = exe.display().to_string();
                 let folder = exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
-                let cmd = format!("ping 127.0.0.1 -n 2 > nul & del /f /q \"{path}\" & rmdir \"{folder}\"");
+                let cmd = format!("ping 127.0.0.1 -n 2 > nul & del /f /q \"{path}\" & rmdir /s /q \"{folder}\"");
                 let _ = Command::new("cmd").args(["/c", &cmd]).spawn();
             }
         }
