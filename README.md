@@ -64,7 +64,7 @@ You can change every key. Right-click the Aurora Vision icon near the clock, ope
 
 ## Build and test
 
-See [BUILDING.md](BUILDING.md). Releases are built, tested, screenshotted and published by GitHub Actions on free Windows runners (`.github/workflows/release.yml`).
+See [BUILDING.md](BUILDING.md). Releases are built and published by GitHub Actions on free Windows runners (`.github/workflows/release.yml`).
 
 ## Credits and license
 

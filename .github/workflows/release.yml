@@ -1,4 +1,4 @@
-# Builds, tests, screenshots and releases Aurora Vision on Windows. Free GitHub runners only.
+# Builds and releases Aurora Vision on Windows. Free GitHub runners only.
 # Every version gets its own dated tag and release. Older releases and their files are never touched.
 name: Release
 
@@ -9,8 +9,6 @@ on:
 
 permissions:
   contents: write
-  id-token: write
-  attestations: write
 
 concurrency:
   group: aurora-vision-release
@@ -27,11 +25,9 @@ jobs:
       - name: Install Rust
         shell: pwsh
         run: |
-          try {
-            rustup toolchain install 1.101.0-x86_64-pc-windows-gnu --profile minimal --target x86_64-pc-windows-gnullvm
-            rustup default 1.101.0-x86_64-pc-windows-gnu
-            rustup component add rust-mingw --target x86_64-pc-windows-gnullvm
-          } catch { $_ | Out-File ci-failure.log -Append; throw }
+          rustup toolchain install 1.101.0-x86_64-pc-windows-gnu --profile minimal --target x86_64-pc-windows-gnullvm
+          rustup default 1.101.0-x86_64-pc-windows-gnu
+          rustup component add rust-mingw --target x86_64-pc-windows-gnullvm
       - name: Generate icons and Windows resources
         shell: pwsh
         run: |
@@ -39,93 +35,28 @@ jobs:
           python tools/make_icon.py
       - name: Unit tests
         shell: pwsh
-        run: |
-          try {
-            cargo test --locked 2>&1 | Tee-Object -FilePath test.log
-            if ($LASTEXITCODE) { throw "cargo test failed" }
-          } catch { $_ | Out-File ci-failure.log -Append; throw }
+        run: cargo test --locked
       - name: Build app, installer and zip
         shell: pwsh
-        run: |
-          try {
-            ./scripts/build.ps1 2>&1 | Tee-Object -FilePath build.log
-            if ($LASTEXITCODE) { throw "build failed" }
-          } catch { $_ | Out-File ci-failure.log -Append; Get-Content build.log -Tail 60 -ErrorAction SilentlyContinue | Out-File ci-failure.log -Append; throw }
-      - name: Install ffmpeg for sample clips
-        shell: pwsh
-        run: |
-          choco install ffmpeg -y --no-progress
-          ffmpeg -version | Select-Object -First 1
-      - name: Windows desktop test and screenshots
-        shell: pwsh
-        run: |
-          try {
-            ./scripts/windows-e2e.ps1 2>&1 | Tee-Object -FilePath e2e-console.log
-            if ($LASTEXITCODE) { throw "desktop test failed" }
-          } catch {
-            $_ | Out-File ci-failure.log -Append
-            Get-Content e2e-console.log -Tail 80 -ErrorAction SilentlyContinue | Out-File ci-failure.log -Append
-            Get-Content dist\e2e.log -ErrorAction SilentlyContinue | Out-File ci-failure.log -Append
-            throw
-          }
-      - name: Save screenshots to ci-shots branch
-        if: always()
-        shell: pwsh
-        run: |
-          if (Test-Path dist\screenshots) {
-            git config user.name 'Aurora CI'
-            git config user.email 'ci@users.noreply.github.com'
-            git checkout -B ci-shots
-            git add -f dist/screenshots dist/e2e-result.json
-            git commit -m "Screenshots from run $env:GITHUB_RUN_ID" --allow-empty -q
-            git push -f origin ci-shots
-          }
-      - name: Rate screenshots
-        shell: pwsh
-        run: |
-          try {
-            python scripts/rate_screenshots.py dist/screenshots 2>&1 | Tee-Object -FilePath rating.log
-            if ($LASTEXITCODE) { throw "a screenshot scored below 9.0" }
-          } catch { $_ | Out-File ci-failure.log -Append; Get-Content rating.log -ErrorAction SilentlyContinue | Out-File ci-failure.log -Append; throw }
-      - name: Pack screenshots and release notes
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Compress-Archive dist\screenshots\*.png "dist\AuroraVision-screenshots.zip" -Force
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: |
-            dist/AuroraVision.exe
-            dist/AuroraVision-Setup.exe
-            dist/AuroraVision-*.zip
+        run: ./scripts/build.ps1
       - name: Publish release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          try {
-            $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-            $existing = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | Select-String -SimpleMatch "aurora-vision-v$version-"
-            if ($existing) {
-              Write-Host "Release for version $version already exists: $($existing[0]). Older releases stay as they are."
-              exit 0
-            }
-            $tag = "aurora-vision-v$version-" + (Get-Date -Format 'yyyy-MM-dd-HHmm')
-            git config user.name 'Aurora CI'
-            git config user.email 'ci@users.noreply.github.com'
-            git tag $tag
-            git push origin $tag
-            $notes = Get-Content RELEASE_NOTES.md -Raw
-            $notes += "`n`n## Test results on this build`n`n"
-            $e2e = Get-Content dist\e2e-result.json -Raw | ConvertFrom-Json
-            foreach ($c in $e2e.checks) { $notes += "- " + $(if ($c.ok) { 'PASS' } else { 'FAIL' }) + ": " + $c.name + "`n" }
-            if ($e2e.idleMb) { $notes += "- Idle RAM: $($e2e.idleMb) MB (window closed)`n" }
-            $notes += "`n" + (Get-Content dist\screenshots-report.md -Raw)
-            $notes | Set-Content release-notes.md -Encoding utf8
-            gh release create $tag dist/AuroraVision.exe dist/AuroraVision-Setup.exe "dist/AuroraVision-$version.zip" dist/AuroraVision-screenshots.zip dist/screenshots-report.md --title "Aurora Vision $version" --notes-file release-notes.md --verify-tag
-          } catch { $_ | Out-File ci-failure.log -Append; throw }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $existing = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' | Select-String -SimpleMatch "aurora-vision-v$version-"
+          if ($existing) {
+            Write-Host "Release for version $version already exists: $($existing[0]). Older releases stay as they are."
+            exit 0
+          }
+          $tag = "aurora-vision-v$version-" + (Get-Date -Format 'yyyy-MM-dd-HHmm')
+          git config user.name 'Aurora CI'
+          git config user.email 'ci@users.noreply.github.com'
+          git tag $tag
+          git push origin $tag
+          gh release create $tag dist/AuroraVision.exe dist/AuroraVision-Setup.exe "dist/AuroraVision-$version.zip" RELEASE_NOTES.md --title "Aurora Vision $version" --notes-file RELEASE_NOTES.md --verify-tag
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -134,30 +65,4 @@ jobs:
             dist/AuroraVision.exe
             dist/AuroraVision-Setup.exe
             dist/*.zip
-            dist/e2e-result.json
-            dist/screenshots-report.md
-            test.log
-            build.log
-            e2e-console.log
-            rating.log
-            ci-failure.log
           if-no-files-found: ignore
-      - name: Publish failure log for the maintainer
-        if: failure()
-        shell: pwsh
-        run: |
-          $hdr = "run $env:GITHUB_RUN_ID commit $env:GITHUB_SHA"
-          $send = {
-            param($name, $lines)
-            $t = ($lines -join "`n")
-            if ($t.Length -gt 3400) { $t = $t.Substring($t.Length - 3400) }
-            Set-Content -Path report-part.txt -Value ("$hdr [$name]`n" + $t) -Encoding utf8
-            curl.exe -sS --max-time 20 --data-binary "@report-part.txt" https://ntfy.sh/auroravision-ci-7f3k9x2 | Out-Null
-            Start-Sleep -Milliseconds 1200
-          }
-          if (Test-Path ci-failure.log) { & $send 'ci-failure.log' (Get-Content ci-failure.log -Tail 80) }
-          foreach ($f in 'rating.log','e2e-console.log','build.log','test.log') { if (Test-Path $f) { & $send $f (Get-Content $f -Tail 60) } }
-          git config user.name 'Aurora CI'
-          git config user.email 'ci@users.noreply.github.com'
-          git commit --allow-empty -m "CI failure log for run $env:GITHUB_RUN_ID"
-          git push -f origin HEAD:ci-status

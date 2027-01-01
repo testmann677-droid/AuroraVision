@@ -3,8 +3,12 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, GetExitCodeProcess, WaitForSingleObject};
+use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows::core::{HSTRING, PCWSTR, w};
 
 const LATEST: &str = "https://api.github.com/repos/testmann677-droid/AuroraVision/releases/latest";
 const DOWNLOADS: &str = "https://github.com/testmann677-droid/AuroraVision/releases/download";
@@ -129,46 +133,104 @@ fn sha256(data: &[u8]) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Where the new app waits until it takes the place of this one, and where this one goes then.
-fn new_and_old(app: &Path) -> (PathBuf, PathBuf) {
-    (app.with_extension("new.exe"), app.with_extension("old.exe"))
+/// The new app waits here after it is downloaded. The data folder is always writable, also for the installed app.
+fn downloaded() -> PathBuf {
+    crate::data_folder().join("AuroraVision.new.exe")
 }
 
-/// Downloads the new app next to this one, and keeps it only if it is exactly the file on GitHub.
+/// Where this app goes while the new one takes its place.
+fn old_of(app: &Path) -> PathBuf {
+    app.with_extension("old.exe")
+}
+
+/// Downloads the new app into the data folder, and keeps it only if it is exactly the file on GitHub.
 pub fn fetch(release: &Release) -> Result<(), String> {
     let data = download(&format!("{DOWNLOADS}/{}/{FILE}", release.tag))?;
     if sha256(&data) != release.sha256 {
         return Err("The download is damaged".into());
     }
-    let app = crate::own_path().map_err(|e| e.to_string())?;
-    std::fs::write(new_and_old(&app).0, data).map_err(|e| e.to_string())
+    let new = downloaded();
+    if let Some(parent) = new.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&new, data).map_err(|e| e.to_string())
 }
 
 /// Windows lets a running app be renamed, but not overwritten.
-fn swap(app: &Path) -> std::io::Result<()> {
-    let (new, old) = new_and_old(app);
+fn swap(app: &Path, new: &Path) -> std::io::Result<()> {
+    let old = old_of(app);
     std::fs::rename(app, &old)?;
-    std::fs::rename(&new, app).inspect_err(|_| {
+    let placed = std::fs::rename(new, app).or_else(|_| std::fs::copy(new, app).and_then(|_| std::fs::remove_file(new)));
+    if let Err(e) = placed {
         let _ = std::fs::rename(&old, app);
-    })
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Asks Windows for admin permission and replaces the app from there. Program Files is not writable for the
+/// running app, so an elevated PowerShell swaps the exe: the running one gets the old name, the new one its place.
+fn install_elevated(app: &Path) -> Result<(), String> {
+    let new = downloaded();
+    let quote = |p: &Path| p.display().to_string().replace('\'', "''");
+    let (app_text, new_text, old_text) = (quote(app), quote(&new), quote(&old_of(app)));
+    let script = format!(
+        "$ErrorActionPreference='Stop'; Move-Item -LiteralPath '{app_text}' -Destination '{old_text}' -Force; try {{ Copy-Item -LiteralPath '{new_text}' -Destination '{app_text}' -Force; Remove-Item -LiteralPath '{new_text}' -Force }} catch {{ Move-Item -LiteralPath '{old_text}' -Destination '{app_text}' -Force; throw }}"
+    );
+    let powershell = std::env::var_os("SystemRoot")
+        .map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from)
+        .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    let file = HSTRING::from(powershell.to_string_lossy().as_ref());
+    let params = HSTRING::from(format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{script}\""));
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = w!("runas");
+    info.lpFile = PCWSTR(file.as_ptr());
+    info.lpParameters = PCWSTR(params.as_ptr());
+    info.nShow = SW_HIDE.0;
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|_| "The update needs administrator permission.".to_string())?;
+    if info.hProcess.is_invalid() {
+        return Err("The update did not start.".into());
+    }
+    let mut code = 1u32;
+    let finished = unsafe {
+        let wait = WaitForSingleObject(info.hProcess, 120_000);
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+        wait == WAIT_OBJECT_0
+    };
+    if !finished {
+        return Err("The update took too long.".into());
+    }
+    if code == 0 { Ok(()) } else { Err("Could not replace AuroraVision.exe. Try again, or run the installer.".into()) }
 }
 
 /// Puts the fetched app in the place of this one. It is used from the next start on.
 pub fn install() -> Result<(), String> {
-    crate::own_path().and_then(|app| swap(&app)).map_err(|e| e.to_string())
+    let app = crate::own_path().map_err(|e| e.to_string())?;
+    let new = downloaded();
+    if !new.exists() {
+        return Err("The update is not downloaded yet.".into());
+    }
+    if app.parent() == Some(crate::data_folder().as_path()) {
+        swap(&app, &new).map_err(|e| e.to_string())
+    } else {
+        install_elevated(&app)
+    }
 }
 
 /// Goes back to this app, for when the new one does not start.
 pub fn undo() {
     if let Ok(app) = crate::own_path() {
-        let _ = std::fs::rename(new_and_old(&app).1, &app);
+        let _ = std::fs::rename(old_of(&app), &app);
     }
 }
 
 /// Deletes the version before this one, which may take a moment to end.
 pub fn clean_up() {
     let Ok(app) = crate::own_path() else { return };
-    let (_, old) = new_and_old(&app);
+    let old = old_of(&app);
     for _ in 0..60 {
         if !old.exists() || std::fs::remove_file(&old).is_ok() {
             return;
@@ -240,11 +302,12 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("aurora update {}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let app = folder.join("AuroraVision.exe");
+        let new = folder.join("AuroraVision.new.exe");
         std::fs::write(&app, "1").unwrap();
-        assert!(swap(&app).is_err());
+        assert!(swap(&app, &new).is_err());
         assert_eq!(std::fs::read(&app).unwrap(), b"1");
-        std::fs::write(folder.join("AuroraVision.new.exe"), "2").unwrap();
-        swap(&app).unwrap();
+        std::fs::write(&new, "2").unwrap();
+        swap(&app, &new).unwrap();
         assert_eq!(std::fs::read(&app).unwrap(), b"2");
         assert_eq!(std::fs::read(folder.join("AuroraVision.old.exe")).unwrap(), b"1");
         std::fs::remove_dir_all(&folder).unwrap();

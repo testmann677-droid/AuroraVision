@@ -15,4 +15,4 @@ The app is then `target\x86_64-pc-windows-gnullvm\release\aurora-vision.exe`. `c
 
 `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` builds everything: `dist\AuroraVision.exe`, `dist\AuroraVision-Setup.exe` and `dist\AuroraVision-<version>.zip`.
 
-`powershell -ExecutionPolicy Bypass -File scripts/windows-e2e.ps1` runs the desktop test on Windows: it opens every page, takes full-screen screenshots, tests the hotkeys, installs, runs the installed app and uninstalls. The GitHub Actions workflow `.github/workflows/release.yml` runs it on every release.
+`powershell -ExecutionPolicy Bypass -File scripts/windows-e2e.ps1` runs an optional desktop test on Windows: it opens every page, takes full-screen screenshots, tests the hotkeys, installs, runs the installed app and uninstalls. The release workflow does not run it.
