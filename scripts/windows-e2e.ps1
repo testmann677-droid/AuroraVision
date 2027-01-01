@@ -11,14 +11,21 @@ Add-Type -AssemblyName System.Windows.Forms
 
 Add-Type @"
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 public static class Native {
+    public delegate bool EnumProc(IntPtr hwnd, IntPtr lparam);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int SystemParametersInfo(int action, int param, string text, int winIni);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lparam);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW", ExactSpelling = true)] public static extern IntPtr FindWindowW(string cls, string title);
     public static void Chord(byte mod, byte vk) {
         keybd_event(mod, 0, 0, UIntPtr.Zero);
@@ -38,15 +45,52 @@ public static class Native {
         System.Threading.Thread.Sleep(40);
         SendMessage(hwnd, 0x0202, IntPtr.Zero, lp);
     }
+    // Hides desktop icons and the taskbar, so the shots show only Aurora Vision on the wallpaper.
+    public static void CleanDesktop() {
+        IntPtr def = IntPtr.Zero;
+        foreach (var top in new[] { "Progman", "WorkerW" }) {
+            IntPtr p = FindWindowW(top, null);
+            while (p != IntPtr.Zero) {
+                IntPtr d = FindWindowExW(p, IntPtr.Zero, "SHELLDLL_DefView", null);
+                if (d != IntPtr.Zero) { def = d; break; }
+                p = FindWindowExW(IntPtr.Zero, p, top, null);
+            }
+            if (def != IntPtr.Zero) break;
+        }
+        if (def != IntPtr.Zero) {
+            IntPtr list = FindWindowExW(def, IntPtr.Zero, "SysListView32", null);
+            if (list != IntPtr.Zero) ShowWindow(list, 0);
+        }
+        IntPtr tray = FindWindowW("Shell_TrayWnd", null);
+        if (tray != IntPtr.Zero) ShowWindow(tray, 0);
+    }
+    public static void MinimizeOthers(string keep1, string keep2) {
+        EnumWindows((h, l) => {
+            if (!IsWindowVisible(h)) return true;
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            try {
+                string n = Process.GetProcessById((int)pid).ProcessName;
+                if (n != keep1 && n != keep2 && n != "explorer") ShowWindow(h, 6);
+            } catch {}
+            return true;
+        }, IntPtr.Zero);
+    }
 }
 "@
 
-$results = [ordered]@{ started = (Get-Date).ToString('s'); checks = @(); screenshots = @() }
+$results = [ordered]@{ started = (Get-Date).ToString('s'); checks = @(); screenshots = @(); notes = @() }
 $shotsDir = New-Item -ItemType Directory -Force -Path $Shots
 $work = Join-Path $env:TEMP ('aurora-e2e-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 $log = Join-Path $work 'e2e.log'
-function Say($text) { $line = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $text; Write-Host $line; Add-Content -Path $log -Value $line }
+function Say($text) {
+    $line = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $text
+    Write-Host $line
+    Add-Content -Path $log -Value $line
+    $results.notes += $line
+    if ($results.notes.Count -gt 120) { $results.notes = @($results.notes | Select-Object -Last 120) }
+}
 function Check($name, $ok, $detail = '') {
     $results.checks += [ordered]@{ name = $name; ok = [bool]$ok; detail = "$detail" }
     Say ("{0}: {1} {2}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $name, $detail)
@@ -84,6 +128,10 @@ function Shot($name) {
 }
 function New-Captures($dir, $since) {
     @(Get-ChildItem -Recurse -File $dir -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since -and ($_.Extension -in '.mp4', '.png', '.m4a', '.wav') })
+}
+function Read-Text($path, $tail) {
+    if (Test-Path $path) { return ((Get-Content $path -Tail $tail -ErrorAction SilentlyContinue) -join ' | ') }
+    return ''
 }
 function MakeSampleVideo($path, $seconds = 8) {
     New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null
@@ -125,6 +173,9 @@ try {
     Say "screen $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width)x$([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height), ffmpeg: $([bool](Get-Command ffmpeg -ErrorAction SilentlyContinue))"
     MakeWallpaper (Join-Path $work 'wallpaper.png')
     Start-Sleep -Milliseconds 1200
+    [Native]::MinimizeOthers('AuroraVision', 'AuroraVision-Setup')
+    [Native]::CleanDesktop()
+    Start-Sleep -Milliseconds 700
 
     # ---------- portable copy, all pages ----------
     $portable = Join-Path $work 'AuroraVision'
@@ -197,12 +248,12 @@ try {
         $how = 'hotkey window messages'
     }
     $results.hotkeys = $how
-    $logFile = Join-Path $portable 'log.txt'
     Say ("hotkeys via ${how}; files: " + (($newFiles | ForEach-Object { $_.Name }) -join ', '))
+    Say ('portable log.txt: ' + (Read-Text (Join-Path $portable 'log.txt') 12))
+    Say ('portable aurora-log.txt: ' + (Read-Text (Join-Path $portable 'aurora-log.txt') 12))
     Check 'recording hotkey starts and saves a recording' ([bool]($newFiles | Where-Object { $_.Name -match 'recording' })) ''
     Check 'screenshot hotkey saves a PNG' ([bool]($newFiles | Where-Object { $_.Extension -eq '.png' })) ''
     Check 'replay hotkey saves a replay' ([bool]($newFiles | Where-Object { $_.Name -match 'Replay' })) ''
-    if (Test-Path $logFile) { Say ('portable log: ' + ((Get-Content $logFile -Tail 10) -join ' | ')) }
     # Tray picture of the state: open the settings again with a second start.
     Start-Process -FilePath (Join-Path $portable 'AuroraVision.exe') -WorkingDirectory $portable | Out-Null
     Start-Sleep -Seconds 2
@@ -219,6 +270,9 @@ try {
     Start-Sleep -Milliseconds 800
 
     # ---------- installer: GUI install with screenshots ----------
+    [Native]::MinimizeOthers('AuroraVision-Setup', 'AuroraVision')
+    [Native]::CleanDesktop()
+    Start-Sleep -Milliseconds 400
     $setup = Join-Path $Dist 'AuroraVision-Setup.exe'
     Say 'starting Aurora Vision Setup'
     $ip = Start-Process -FilePath $setup -PassThru
@@ -255,9 +309,9 @@ try {
     $installedLog = Join-Path $localData 'log.txt'
     Check 'installed app writes settings to LOCALAPPDATA' (Test-Path $cfg) $cfg
     if (Test-Path $cfg) {
-        $cfgText = Get-Content $cfg -Raw
-        Say ('config: ' + ((Get-Content $cfg | Where-Object { $_ -match 'output_folder' }) -join ' '))
-        Check 'installed app saves clips to Videos\AuroraVision' ($cfgText -match 'output_folder\s*=\s*.*Videos\\AuroraVision') ''
+        $outLine = ((Get-Content $cfg | Where-Object { $_ -match '^output_folder' }) -join ' ')
+        Say "config output: $outLine"
+        Check 'installed app saves clips to Videos\AuroraVision' ($outLine -like '*Videos\AuroraVision*') ''
     }
     # Installed app uses the same hotkeys.
     Get-Process -Name 'AuroraVision' -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
@@ -280,8 +334,8 @@ try {
         $newInstalled = New-Captures $clipsOut $t1
     }
     Say ("installed app new files: " + (($newInstalled | ForEach-Object { $_.Name }) -join ', '))
+    Say ('installed log: ' + (Read-Text $installedLog 12))
     Check 'installed app records or captures with hotkeys' ($newInstalled.Count -gt 0) ''
-    if (Test-Path $installedLog) { Say ('installed log: ' + ((Get-Content $installedLog -Tail 10) -join ' | ')) }
     Get-Process -Name 'AuroraVision' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 800
 
