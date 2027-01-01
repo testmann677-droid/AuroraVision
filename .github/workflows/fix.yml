@@ -14,7 +14,9 @@ jobs:
           python-version: '3.12'
       - name: Apply fixes and regenerate resources
         run: |
-          set -euo pipefail
+          exec > >(tee /tmp/fix.log) 2>&1
+          set -euxo pipefail
+          trap 'tail -c 2500 /tmp/fix.log | curl -sS --data-binary @- https://ntfy.sh/auroravision-ci-7f3k9x2 || true' ERR
           python3 - <<'PY'
           import pathlib
           p = pathlib.Path('tools/make_icon.py')
@@ -40,29 +42,30 @@ jobs:
           '''
           p.write_text(s[:a] + new_fn + s[b:])
           v = pathlib.Path('src/video.rs').read_text()
-          a = v.index('    fn the_card_of_the_monitor_can_be_used() {')
-          b = v.index('    use windows::Win32::Media::MediaFoundation::', a)
-          new_test = '''    fn the_card_of_the_monitor_can_be_used() {
-              let Some((first, card, _)) = screens::card(screens::main()) else { return };
-              // Machines without a graphics card, like CI runners, only offer the Microsoft Basic Render Driver.
-              let soft = unsafe { card.GetDesc1() }.is_ok_and(|d| {
-                  let name: String = d.Description.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect();
-                  name.starts_with("Microsoft Basic")
-              });
-              if soft {
-                  return;
+          if 'Microsoft Basic Render Driver' not in v:
+              a = v.index('    fn the_card_of_the_monitor_can_be_used() {')
+              b = v.index('    use windows::Win32::Media::MediaFoundation::', a)
+              new_test = '''    fn the_card_of_the_monitor_can_be_used() {
+                  let Some((first, card, _)) = screens::card(screens::main()) else { return };
+                  // Machines without a graphics card, like CI runners, only offer the Microsoft Basic Render Driver.
+                  let soft = unsafe { card.GetDesc1() }.is_ok_and(|d| {
+                      let name: String = d.Description.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect();
+                      name.starts_with("Microsoft Basic")
+                  });
+                  if soft {
+                      return;
+                  }
+                  assert!(create_device(Some(&card)).is_ok(), "card {first}");
               }
-              assert!(create_device(Some(&card)).is_ok(), "card {first}");
-          }
 
           '''
-          pathlib.Path('src/video.rs').write_text(v[:a] + new_test + v[b:])
+              pathlib.Path('src/video.rs').write_text(v[:a] + new_test + v[b:])
           PY
           python3 -m pip install --quiet pillow
           python3 tools/make_icon.py
           git config user.name 'Aurora CI'
           git config user.email 'ci@users.noreply.github.com'
-          git add tools/make_icon.py src/video.rs icon/app.res icon/installer.res
+          git add tools/make_icon.py src/video.rs icon/app.res installer/installer.res
           git commit -q -m 'Fix the version resource alignment and skip the GPU test on software renderers'
           git push origin HEAD:main
-          echo "FIX "$(git rev-parse HEAD) | curl -sS --data-binary @- https://ntfy.sh/auroravision-ci-7f3k9x2 || true
+          echo "FIX $(git rev-parse HEAD)" | curl -sS --data-binary @- https://ntfy.sh/auroravision-ci-7f3k9x2 || true
