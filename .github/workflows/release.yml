@@ -52,6 +52,11 @@ jobs:
             ./scripts/build.ps1 2>&1 | Tee-Object -FilePath build.log
             if ($LASTEXITCODE) { throw "build failed" }
           } catch { $_ | Out-File ci-failure.log -Append; Get-Content build.log -Tail 60 -ErrorAction SilentlyContinue | Out-File ci-failure.log -Append; throw }
+      - name: Install ffmpeg for sample clips
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          ffmpeg -version | Select-Object -First 1
       - name: Windows desktop test and screenshots
         shell: pwsh
         run: |
@@ -137,10 +142,10 @@ jobs:
             if ($t.Length -gt 3500) { $t = $t.Substring($t.Length - 3500) }
             Set-Content -Path report-part.txt -Value ("$hdr [$name]`n" + $t) -Encoding utf8
             curl.exe -sS --max-time 20 --data-binary "@report-part.txt" https://ntfy.sh/auroravision-ci-7f3k9x2 | Out-Null
+            Start-Sleep -Milliseconds 1100
           }
-          if (Test-Path ci-failure.log) { & $send 'ci-failure.log' (Get-Content ci-failure.log -Tail 60) }
-          foreach ($f in 'build.log','test.log','rating.log','e2e-console.log') { if (Test-Path $f) { & $send $f (Get-Content $f -Tail 60) } }
-          Copy-Item ci-failure.log ci-failure-keep.log -ErrorAction SilentlyContinue
+          if (Test-Path ci-failure.log) { & $send 'ci-failure.log' (Get-Content ci-failure.log -Tail 80) }
+          foreach ($f in 'rating.log','e2e-console.log','build.log','test.log') { if (Test-Path $f) { & $send $f (Get-Content $f -Tail 60) } }
           git config user.name 'Aurora CI'
           git config user.email 'ci@users.noreply.github.com'
           git commit --allow-empty -m "CI failure log for run $env:GITHUB_RUN_ID"

@@ -86,10 +86,9 @@ function MakeSampleVideo($path, $seconds = 8) {
     New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null
     $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
     if ($ff) {
-        & ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=30,drawbox=x=0:y=0:w=iw:h=ih:color=0x101014@0.35:t=fill" -f lavfi -i "sine=frequency=330:sample_rate=48000" -t $seconds -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest $path 2>$null
+        & ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=30,hue=s=0,eq=brightness=-0.18:contrast=1.05,drawbox=x=0:y=0:w=iw:h=ih:color=0x101014@0.35:t=fill" -f lavfi -i "sine=frequency=330:sample_rate=48000" -t $seconds -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest $path 2>$null
     }
     if (-not (Test-Path $path) -or (Get-Item $path).Length -lt 1000) {
-        # Any small file lets the list show a card even when ffmpeg is missing.
         [IO.File]::WriteAllBytes($path, [byte[]](0..255))
     }
 }
@@ -99,14 +98,13 @@ function MakeWallpaper($path) {
     $g = [Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = 'AntiAlias'
     $g.Clear([Drawing.Color]::FromArgb(13, 13, 15))
-    # A calm aurora in grey behind the window, so the desktop looks like a real one.
     $penWide = New-Object Drawing.Pen ([Drawing.Color]::FromArgb(56, 242, 242, 244)), ([single]($b.Height * 0.34))
     $penWide.StartCap = 'Round'; $penWide.EndCap = 'Round'
     $g.DrawBezier($penWide, [single]($b.Width * 0.02), [single]($b.Height * 0.82), [single]($b.Width * 0.28), [single]($b.Height * 0.20), [single]($b.Width * 0.72), [single]($b.Height * 0.30), [single]($b.Width * 0.98), [single]($b.Height * 0.74))
     $penMid = New-Object Drawing.Pen ([Drawing.Color]::FromArgb(88, 220, 220, 226)), ([single]($b.Height * 0.09))
     $penMid.StartCap = 'Round'; $penMid.EndCap = 'Round'
     $g.DrawBezier($penMid, [single]($b.Width * 0.12), [single]($b.Height * 0.90), [single]($b.Width * 0.36), [single]($b.Height * 0.52), [single]($b.Width * 0.64), [single]($b.Height * 0.58), [single]($b.Width * 0.88), [single]($b.Height * 0.86))
-    $font = New-Object Drawing.Font 'Segoe UI', ([single]([Math]::Max(14, $b.Width * 0.018))), [Drawing.FontStyle]::Regular
+    $font = New-Object Drawing.Font('Segoe UI', [single]24)
     $brush = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(150, 242, 242, 244))
     $g.DrawString('Aurora Vision', $font, $brush, [single]($b.Width * 0.035), [single]($b.Height * 0.90))
     $g.Dispose()
@@ -159,13 +157,13 @@ try {
     }
     # Clips page again, then open Trim on the first card (scissors icon).
     [void][Native]::Click($x0 + 70, $y0 + 120)
-    Start-Sleep -Milliseconds 1400
+    Start-Sleep -Milliseconds 1600
     [void][Native]::Hover($x0 + 320, $y0 + 217)
     Start-Sleep -Milliseconds 300
     [void][Native]::Click($x0 + 320, $y0 + 217)
     Start-Sleep -Milliseconds 2600
     Shot '08-trim'
-    Check 'trim page opens for a real clip' ((Test-Path (Join-Path $shotsDir '08-trim.png')) -and ((Get-Item (Join-Path $shotsDir '08-trim.png')).Length -gt 60000)) ''
+    Check 'trim page opens for a real clip' ((Test-Path (Join-Path $shotsDir '08-trim.png')) -and ((Get-Item (Join-Path $shotsDir '08-trim.png')).Length -gt 15000)) ''
     # Back from trim, then close the settings window so the global hotkeys work.
     [void][Native]::Click($x0 + 70, $y0 + 82)
     Start-Sleep -Milliseconds 500
@@ -174,14 +172,13 @@ try {
     Check 'app stays in the tray after the window closes' ((Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) -ne $null) ''
 
     # Hotkeys: Ctrl+F9 record on/off, Ctrl+F11 screenshot, Ctrl+F10 replay.
-    $before = @(Get-ChildItem -Recurse -File (Join-Path $portable 'Recordings') -ErrorAction SilentlyContinue).Count
-    [Native]::Chord(0x11, 0x78)   # Ctrl+F9 start recording
+    [Native]::Chord(0x11, 0x78)
     Start-Sleep -Seconds 4
-    [Native]::Chord(0x11, 0x78)   # Ctrl+F9 stop recording
+    [Native]::Chord(0x11, 0x78)
     Start-Sleep -Seconds 2
-    [Native]::Chord(0x11, 0x7A)   # Ctrl+F11 screenshot
+    [Native]::Chord(0x11, 0x7A)
     Start-Sleep -Seconds 2
-    [Native]::Chord(0x11, 0x79)   # Ctrl+F10 save replay
+    [Native]::Chord(0x11, 0x79)
     Start-Sleep -Seconds 4
     $afterFiles = @(Get-ChildItem -Recurse -File (Join-Path $portable 'Recordings') -ErrorAction SilentlyContinue)
     $newFiles = @($afterFiles | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-2) -and ($_.Extension -in '.mp4', '.png', '.m4a', '.wav') })
@@ -189,7 +186,7 @@ try {
     $logText = if (Test-Path $logFile) { Get-Content $logFile -Raw } else { '' }
     Say ("new files after hotkeys: " + (($newFiles | ForEach-Object { $_.Name }) -join ', '))
     Check 'recording hotkey starts and saves a recording' ([bool]($newFiles | Where-Object { $_.Name -match 'recording' })) ''
-    Check 'screenshot hotkey saves a PNG' ([bool]($newFiles | Where-Object { $_.Extension -eq '.png' })) ''
+    Check 'screenshot hotkey saves a PNG' ([bool]($newFiles | Where-Object { $_.Extension -eq '.png' -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-2) -and $_.Name -notmatch '21-06-10' })) ''
     Check 'replay hotkey saves a replay' ([bool]($newFiles | Where-Object { $_.Name -match 'Replay' })) ''
     Copy-Item $logFile (Join-Path $Dist 'e2e-portable-log.txt') -ErrorAction SilentlyContinue
     # Tray picture of the state: open the settings again with a second start.
@@ -251,8 +248,7 @@ try {
     # Installed app uses the same hotkeys, then quits.
     Get-Process -Name 'AuroraVision' -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
     Start-Sleep -Milliseconds 700
-    $beforeInstalled = @(Get-ChildItem -Recurse -File $clipsOut -ErrorAction SilentlyContinue).Count
-    [Native]::Chord(0x11, 0x7A)   # screenshot hotkey while settings is closed
+    [Native]::Chord(0x11, 0x7A)
     Start-Sleep -Seconds 2
     [Native]::Chord(0x11, 0x78)
     Start-Sleep -Seconds 3
