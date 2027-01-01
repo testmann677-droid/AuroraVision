@@ -1,43 +1,47 @@
-//! Rounded corners for the windows. Aurora Vision does not use glass or blur; the look is solid black and grey.
+//! Frosted glass for the windows. DWM blurs what is behind them, and the windows draw
+//! their content with per-pixel alpha on top. When blur is not available, the same
+//! design still shows as solid dark glass.
 
 use std::ffi::c_void;
 use std::mem::transmute;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::GdiPlus::{
+    GdipCreatePen1, GdipDeletePen, GdipDrawLines, GdipSetPenLineJoin, GpGraphics, LineJoinRound, PointF, UnitPixel,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::core::{BOOL, s, w};
 
 /// The background color of the windows.
 const BACK: f32 = 17.0;
 /// How much of it is over the blur (0 to 1).
 const TINT: f32 = 0.68;
+/// Faint contour lines, the same on every Aurora window.
+const CONTOUR: u32 = 0x25252A;
 
-/// Gives the window round corners where Windows can do it. Always false: the window is solid, there is no blur.
+/// Gives the window round corners, DWM per-pixel alpha and a blurred acrylic back.
+/// Returns false when the system does not do it and the window must stay solid.
 pub fn enable(window: HWND) -> bool {
     unsafe {
-        // Only Windows 11 has round corners. Windows 10 keeps its square corners.
+        // Only Windows 11 has round corners. Windows 10 keeps its own corners.
         let _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as _, 4);
+        let dark = BOOL(1);
+        let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+        // An empty blur region one pixel outside the client area tells DWM to honour the
+        // alpha channel of the window surface. It does not blur anything by itself.
+        let region = CreateRectRgn(0, 0, -1, -1);
+        let behind = DWM_BLURBEHIND {
+            dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+            fEnable: BOOL(1),
+            hRgnBlur: region,
+            fTransitionOnMaximized: BOOL(0),
+        };
+        let alpha = DwmEnableBlurBehindWindow(window, &behind).is_ok();
+        let _ = DeleteObject(region.into());
+        let accent = blur(window).unwrap_or(false);
+        alpha || accent
     }
-    false
-}
-
-#[allow(dead_code)]
-fn unused_transparency() -> bool {
-    transparency()
-}
-
-#[allow(dead_code)]
-unsafe fn unused_blur(window: HWND) -> Option<bool> {
-    unsafe { blur(window) }
-}
-
-fn transparency() -> bool {
-    let (mut on, mut size) = (1u32, 4u32);
-    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let _ = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("EnableTransparency"), RRF_RT_REG_DWORD, None, Some(&mut on as *mut _ as _), Some(&mut size)) };
-    on != 0
 }
 
 /// Uses a function Microsoft does not document, because the documented blur turns gray when another window is active.
@@ -56,14 +60,63 @@ unsafe fn blur(window: HWND) -> Option<bool> {
         size: usize,
     }
     type Set = unsafe extern "system" fn(HWND, *mut Attribute) -> BOOL;
-    const ACCENT_POLICY: u32 = 19;
-    const BLUR: u32 = 4;
+    const WCA_ACCENT_POLICY: u32 = 19;
     unsafe {
         let set: Set = transmute(GetProcAddress(GetModuleHandleW(w!("user32.dll")).ok()?, s!("SetWindowCompositionAttribute"))?);
-        // Almost no color here, because `soften` adds it. Without any there is no blur.
-        let mut accent = Accent { state: BLUR, flags: 0, color: 0x01131111, animation: 0 };
-        let mut attribute = Attribute { what: ACCENT_POLICY, data: &mut accent as *mut _ as _, size: size_of::<Accent>() };
-        Some(set(window, &mut attribute).as_bool())
+        // Acrylic first (Windows 10 1803 and later), then the older plain blur.
+        for (state, color) in [(4u32, 0xCC101012u32), (3u32, 0x01131315u32)] {
+            let mut accent = Accent { state, flags: 0, color, animation: 0 };
+            let mut attribute = Attribute { what: WCA_ACCENT_POLICY, data: &mut accent as *mut _ as _, size: size_of::<Accent>() };
+            if set(window, &mut attribute).as_bool() {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+}
+
+/// Draws faint topographic loops under the glass. Kept quiet so text stays easy to read.
+pub unsafe fn contours(graphics: *mut GpGraphics, width: f32, height: f32, scale: f32) {
+    unsafe {
+        let mut pen = std::ptr::null_mut();
+        GdipCreatePen1(0xFF000000 | CONTOUR, (1.0 * scale).max(1.0), UnitPixel, &mut pen);
+        GdipSetPenLineJoin(pen, LineJoinRound);
+        const LOOPS: [((f32, f32), (f32, f32), u32); 4] = [
+            ((0.16, 0.20), (0.17, 0.22), 1),
+            ((0.86, 0.74), (0.18, 0.22), 2),
+            ((0.50, 0.92), (0.30, 0.12), 3),
+            ((0.70, 0.18), (0.14, 0.14), 4),
+        ];
+        let margin = 4.0 * scale;
+        for ((cx, cy), (rx, ry), phase) in LOOPS {
+            for ring in 1..=3 {
+                let size = ring as f32 * 0.34;
+                let mut points = Vec::with_capacity(30);
+                for i in 0..=28 {
+                    let angle = i as f32 / 28.0 * std::f32::consts::TAU;
+                    let wobble = 1.0 + 0.10 * (3.0 * angle + phase as f32).sin() + 0.05 * (5.0 * angle - phase as f32 * 0.7).cos();
+                    let x = (cx + rx * size * angle.cos() * wobble) * width;
+                    let y = (cy + ry * size * angle.sin() * wobble) * height;
+                    points.push(PointF {
+                        X: x.clamp(margin, (width - margin).max(margin)),
+                        Y: y.clamp(margin, (height - margin).max(margin)),
+                    });
+                }
+                GdipDrawLines(graphics, pen, points.as_ptr(), points.len() as i32);
+            }
+        }
+        // A few open lines fade across the lower part, like the contour background of Aurora Hub.
+        for line in 0..3 {
+            let mut points = Vec::with_capacity(48);
+            let at = height * (0.68 + 0.11 * line as f32);
+            for n in 0..48 {
+                let x = width * n as f32 / 47.0;
+                let y = at + (x / width * 5.2 + line as f32 * 1.6).sin() * height * 0.03 + (x / width * 2.1).cos() * height * 0.018;
+                points.push(PointF { X: x, Y: y });
+            }
+            GdipDrawLines(graphics, pen, points.as_ptr(), points.len() as i32);
+        }
+        GdipDeletePen(pen);
     }
 }
 
@@ -160,6 +213,33 @@ pub fn soften<Q: Fn(i32) -> bool>(pixels: &mut [u32], width: usize, area: &RECT,
     }
 }
 
+/// Scales the alpha and premultiplied color of every pixel for a short fade-in.
+pub fn fade(pixels: &mut [u32], opacity: f32) {
+    let f = opacity.clamp(0.0, 1.0);
+    if f >= 0.999 {
+        return;
+    }
+    for pixel in pixels.iter_mut() {
+        let [blue, green, red, alpha] = pixel.to_le_bytes();
+        let scale = |n: u8| (n as f32 * f).round().clamp(0.0, 255.0) as u8;
+        *pixel = u32::from_le_bytes([scale(blue), scale(green), scale(red), scale(alpha)]);
+    }
+}
+
+/// Clears the pixels outside the round corners of the window, so no square glass shows there.
+pub fn mask_round(pixels: &mut [u32], width: usize, height: usize, radius: i32) {
+    let radius = radius.max(0);
+    for y in 0..height as i32 {
+        for x in 0..width as i32 {
+            let dx = (radius - x).max(x + 1 - (width as i32 - radius)).max(0);
+            let dy = (radius - y).max(y + 1 - (height as i32 - radius)).max(0);
+            if dx * dx + dy * dy > radius * radius {
+                pixels[y as usize * width + x as usize] = 0;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +271,15 @@ mod tests {
         assert!(card & 0xFF > back & 0xFF);
         assert_eq!(white, 0xFFFFFFFF);
         assert_eq!(picture, 0xFF111113);
+    }
+
+    #[test]
+    fn fade_and_round_corners_are_clean() {
+        let mut pixels = [0xFF808080u32; 9];
+        fade(&mut pixels, 0.5);
+        assert_eq!(pixels[0], 0x80404040);
+        let mut pixels = [0xFF808080u32; 25];
+        mask_round(&mut pixels, 5, 5, 2);
+        assert_eq!((pixels[0], pixels[24], pixels[12]), (0, 0, 0xFF808080));
     }
 }

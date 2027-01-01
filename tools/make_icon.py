@@ -2,94 +2,111 @@
 """Draws the Aurora Vision mark and builds the Windows resources.
 
 Makes icon/logo.png, icon/AuroraVision.ico, icon/app.res and installer/installer.res.
-The mark is a black tile with a lean white aurora arc: two round lines that rise and fall like a light in the sky.
-Run it again after changing Cargo.toml's version."""
+The mark is a rounded dark tile with a clean top-to-bottom fade and a white camera lens:
+an outer lens ring, an inner aperture ring and a light reflection. It stays readable from 16 to 256 pixels.
+Run it again after changing Cargo.toml's version.
+"""
 import io
 import pathlib
 import re
 import struct
 import sys
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
-TILE = (18, 18, 20, 255)
-LINE = (32, 32, 36, 255)
+TILE_TOP = (38, 38, 43)
+TILE_BOTTOM = (9, 9, 11)
+LINE = (74, 74, 84, 210)
 WHITE = (255, 255, 255, 255)
-GREY = (154, 154, 160, 255)
-OFF = (142, 142, 148, 255)
+GREY = (214, 214, 222, 255)
+SOFT = (186, 186, 196, 255)
+OFF = (142, 142, 150, 255)
+OFF_SOFT = (116, 116, 124, 255)
+PUPIL = (18, 18, 21, 255)
 
 
 def version() -> str:
     return re.search(r'^version = "(.+)"', (ROOT / 'Cargo.toml').read_text(), re.M).group(1)
 
 
-def rounded_tile(size: int, tile=TILE, line=LINE, radius=230) -> Image.Image:
-    """The black rounded square with a thin grey keyline."""
-    scale = 4
-    big = Image.new('RGBA', (size * scale, size * scale), (0, 0, 0, 0))
-    d = ImageDraw.Draw(big)
+def rounded_mask(size: int, inset: int, radius: int) -> Image.Image:
+    """A full-size antialiased mask of the rounded tile."""
+    mask = Image.new('L', (size, size), 0)
+    d = ImageDraw.Draw(mask)
+    d.rounded_rectangle([inset, inset, size - inset - 1, size - inset - 1], radius=radius, fill=255)
+    return mask
+
+
+def rounded_tile(size: int, line=LINE, radius=230) -> Image.Image:
+    """The rounded square with a clean fade from charcoal to near black and a thin rim highlight."""
+    scale = 4 if size <= 256 else 2
     s = size * scale
-    inset = int(s * 0.045)
-    d.rounded_rectangle([inset, inset, s - inset - 1, s - inset - 1], radius=int(s * radius / 1024), fill=tile, outline=line, width=max(1, int(s * 0.018)))
-    return big.resize((size, size), Image.LANCZOS)
+    inset = int(s * 0.04)
+    r = int(s * radius / 1024)
+
+    # Clean vertical fade: lighter charcoal at the top, near black at the bottom.
+    ramp = ImageOps.invert(Image.linear_gradient('L').resize((s, s), Image.BICUBIC))
+    fade = ImageOps.colorize(ramp, black=TILE_BOTTOM, white=TILE_TOP)
+    mask = rounded_mask(s, inset, r)
+    tile = Image.new('RGBA', (s, s), (0, 0, 0, 0))
+    tile.paste(fade, (0, 0), mask)
+
+    # Thin rim highlight and a soft sheen along the top edge.
+    rim = Image.new('RGBA', (s, s), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rim)
+    width = max(2, int(s * 0.013))
+    rd.rounded_rectangle([inset, inset, s - inset - 1, s - inset - 1], radius=r, outline=line, width=width)
+    sheen = Image.new('RGBA', (s, s), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sheen)
+    sd.rounded_rectangle([inset + width, inset + width, s - inset - width - 1, s - inset - width - 1], radius=max(1, r - width), outline=(255, 255, 255, 16), width=max(1, width // 2))
+    tile = Image.alpha_composite(tile, sheen)
+    tile = Image.alpha_composite(tile, rim)
+    return tile.resize((size, size), Image.LANCZOS)
 
 
 def draw_mark(size: int, kind: str) -> Image.Image:
     """kind: app, logo, on, off, recording."""
-    scale = 4
+    scale = 4 if size <= 256 else 2
     s = size * scale
     img = Image.new('RGBA', (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
-    def point(x: float, y: float):
-        # Draw on a 1024 grid, centred.
+    def at(x: float, y: float):
         return ((x / 1024.0) * s, (y / 1024.0) * s)
+
+    def width(units: float) -> int:
+        return max(2, int(round(units / 1024.0 * s)))
+
+    def ring(cx: float, cy: float, radius: float, units: float, color) -> None:
+        x, y = at(cx, cy)
+        r = radius / 1024.0 * s
+        d.ellipse([x - r, y - r, x + r, y + r], outline=color, width=width(units))
+
+    def disc(cx: float, cy: float, radius: float, color) -> None:
+        x, y = at(cx, cy)
+        r = radius / 1024.0 * s
+        d.ellipse([x - r, y - r, x + r, y + r], fill=color)
 
     main = WHITE
     inner = GREY
     if kind == 'off':
         main = inner = OFF
-    elif kind == 'recording':
-        main = WHITE
-        inner = WHITE
 
-    def stroke(points, color, width, n=72):
-        pts = []
-        # Cubic bezier through the points.
-        a, b, c, e = points
-        for i in range(n + 1):
-            t = i / n
-            u = 1 - t
-            x = u * u * u * a[0] + 3 * u * u * t * b[0] + 3 * u * t * t * c[0] + t * t * t * e[0]
-            y = u * u * u * a[1] + 3 * u * u * t * b[1] + 3 * u * t * t * c[1] + t * t * t * e[1]
-            pts.append(point(x, y))
-        w = max(2, int(width / 1024.0 * s))
-        d.line(pts, fill=color, width=w, joint='curve')
-        r = w / 2.0
-        for p in (pts[0], pts[-1]):
-            d.ellipse([p[0] - r, p[1] - r, p[0] + r, p[1] + r], fill=color)
+    # The lens barrel: bold outer ring, thinner inner aperture ring.
+    ring(512, 512, 292, 62, main)
+    ring(512, 512, 178, 34, inner)
 
-    # The outer arc: an aurora that rises from the left horizon and comes down on the right.
-    stroke([(218, 668), (352, 372), (672, 372), (806, 668)], main, 74)
-    # The inner light, a shorter arc below it.
-    if kind != 'recording':
-        stroke([(392, 700), (458, 566), (566, 566), (632, 700)], inner, 48)
-    # A small star above the arc: the northern light.
-    cx, cy = point(512, 292)
-    r = 46 / 1024.0 * s
     if kind == 'recording':
-        r = 72 / 1024.0 * s
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=WHITE)
+        # A bright centre marks an active recording, while the lens stays readable.
+        disc(512, 512, 86, WHITE)
     else:
-        # Four point star with soft inner corners.
-        pts = []
-        for i in range(8):
-            ang = i * 3.141592653589793 / 4
-            rr = r if i % 2 == 0 else r * 0.30
-            pts.append((cx + rr * __import__('math').sin(ang), cy - rr * __import__('math').cos(ang)))
-        d.polygon(pts, fill=main)
+        # Dark glass inside the lens, then two small reflections.
+        disc(512, 512, 161, PUPIL)
+        ring(512, 512, 178, 34, inner)
+        disc(457, 455, 44, main)
+        disc(557, 557, 17, OFF_SOFT if kind == 'off' else SOFT)
 
     img = img.resize((size, size), Image.LANCZOS)
     if kind in ('app', 'recording'):
