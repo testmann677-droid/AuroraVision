@@ -1,12 +1,13 @@
 //! Tells about a new version in the middle of the screen: its number, what changed and a button that opens the settings where it is installed.
+//! The card sits on the same dark glass as the rest of Aurora Vision.
 
 use crate::update::{Release, VERSION};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::GdiPlus::{
     FillModeAlternate, FontStyleRegular, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreateFromHDC, GdipCreateLineBrush, GdipCreatePath,
-    GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDisposeImage,
-    GdipDrawString, GdipFillPath, GdipGetImageGraphicsContext, GdipGraphicsClear, GdipMeasureString, GdipSetSmoothingMode, GdipSetTextRenderingHint,
+    GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDisposeImage,
+    GdipDrawLines, GdipDrawPath, GdipDrawString, GdipFillPath, GdipGetImageGraphicsContext, GdipGraphicsClear, GdipMeasureString, GdipSetSmoothingMode, GdipSetTextRenderingHint, GdipCreatePen1,
     GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpGraphics, GpPath, PointF, RectF, SmoothingModeAntiAlias, TextRenderingHintAntiAlias,
     UnitPixel, WrapModeTileFlipXY,
 };
@@ -16,10 +17,25 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 // Sizes are for a 96 DPI screen and scaled when used.
-const WIDTH: i32 = 360;
-const PAD: i32 = 24;
-const ICON: i32 = 36;
-const BUTTON: (i32, i32) = (104, 34);
+const WIDTH: i32 = 424;
+const PAD: i32 = 28;
+const LOGO: i32 = 44;
+const BUTTON: (i32, i32) = (112, 40);
+const RADIUS: i32 = 16;
+
+// Dark glass, black, grey and white only.
+const BACK_TOP: u32 = 0xFF17171A;
+const BACK_BOTTOM: u32 = 0xFF0D0D0F;
+const CONTOUR: u32 = 0xFF25252A;
+const CARD: u32 = 0xFF1A1A1D;
+const HAIRLINE: u32 = 0xFF34343A;
+const TEXT: u32 = 0xFFF5F5F7;
+const BODY: u32 = 0xFFE6E6EA;
+const DIM: u32 = 0xFFA4A4AC;
+const WAIN: u32 = 0xFF25252A;
+const WAIN_HOVER: u32 = 0xFF303036;
+const WHITE: u32 = 0xFFF2F2F4;
+const ON_LIGHT: u32 = 0xFF111113;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -68,7 +84,8 @@ unsafe fn run(release: &Release) -> Result<()> {
             ..Default::default()
         });
         // It never takes the keyboard away from what the user is doing.
-        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
+        // Per-pixel alpha from the glass layer gives the background blur; no WS_EX_LAYERED is needed.
+        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let window = CreateWindowExW(style, class, w!("New version of Aurora Vision"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
         // Not in clips, like the notifications.
         let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
@@ -87,7 +104,9 @@ unsafe fn talk(window: HWND, release: &Release, glass: bool) -> Result<()> {
     unsafe {
         let dpi = crate::screens::dpi(crate::screens::main());
         let mut hover = None;
-        let mut buttons = present(window, dpi, release, hover, glass)?;
+        // Without glass the card is solid, so it can show at once.
+        let mut shown = if glass { 0.0 } else { 1.0 };
+        let mut buttons = present(window, dpi, release, hover, glass, shown)?;
         let mut size = RECT::default();
         GetWindowRect(window, &mut size)?;
         // In the middle above the taskbar, like the settings.
@@ -97,11 +116,12 @@ unsafe fn talk(window: HWND, release: &Release, glass: bool) -> Result<()> {
         SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)?;
         // Where the mouse holds it while it is dragged.
         let mut held = None;
-        let mut alpha = 0u8;
-        let _ = SetLayeredWindowAttributes(window, COLORREF(0), alpha, LWA_ALPHA);
         let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        // Out of the way of a game after three seconds. The fade stops itself.
         SetTimer(Some(window), 1, 3000, None);
-        SetTimer(Some(window), 2, 15, None);
+        if glass {
+            SetTimer(Some(window), 2, 15, None);
+        }
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             let (x, y) = (message.lParam.0 as i16 as i32, (message.lParam.0 >> 16) as i16 as i32);
@@ -135,12 +155,12 @@ unsafe fn talk(window: HWND, release: &Release, glass: bool) -> Result<()> {
                 // Out of the way of a game. It comes back at the next start.
                 WM_TIMER if message.wParam.0 == 1 && crate::game::current().is_some() => return Ok(()),
                 // Fades in for a moment, then the timer stops. No timer runs while idle.
-                WM_TIMER => {
-                    alpha = alpha.saturating_add(34);
-                    let _ = SetLayeredWindowAttributes(window, COLORREF(0), alpha, LWA_ALPHA);
-                    if alpha >= 255 {
+                WM_TIMER if message.wParam.0 == 2 => {
+                    shown = (shown + 0.14).min(1.0);
+                    if shown >= 1.0 {
                         let _ = KillTimer(Some(window), 2);
                     }
+                    present(window, dpi, release, hover, glass, shown)?;
                     continue;
                 }
                 WM_LBUTTONUP if under.is_some() => {
@@ -151,7 +171,7 @@ unsafe fn talk(window: HWND, release: &Release, glass: bool) -> Result<()> {
                 }
                 WM_PAINT => {
                     let _ = ValidateRect(Some(window), None);
-                    present(window, dpi, release, hover, glass)?;
+                    present(window, dpi, release, hover, glass, shown)?;
                     continue;
                 }
                 _ => {
@@ -161,7 +181,7 @@ unsafe fn talk(window: HWND, release: &Release, glass: bool) -> Result<()> {
             };
             if new_hover != hover {
                 hover = new_hover;
-                buttons = present(window, dpi, release, hover, glass)?;
+                buttons = present(window, dpi, release, hover, glass, shown)?;
             }
         }
         Ok(())
@@ -169,10 +189,10 @@ unsafe fn talk(window: HWND, release: &Release, glass: bool) -> Result<()> {
 }
 
 /// Draws it where it is now. Returns where the buttons are.
-unsafe fn present(window: HWND, dpi: i32, release: &Release, hover: Option<Button>, glass: bool) -> Result<[(Button, RECT); 2]> {
+unsafe fn present(window: HWND, dpi: i32, release: &Release, hover: Option<Button>, glass: bool, opacity: f32) -> Result<[(Button, RECT); 2]> {
     unsafe {
         let dc = CreateCompatibleDC(None);
-        let result = draw(dc, dpi, release, hover, glass).and_then(|(bitmap, size, buttons)| {
+        let result = draw(dc, dpi, release, hover, glass, opacity).and_then(|(bitmap, size, buttons)| {
             let old = SelectObject(dc, bitmap.into());
             let shown = SetWindowPos(window, None, 0, 0, size.cx, size.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             let screen = GetDC(Some(window));
@@ -194,18 +214,24 @@ struct Text {
 
 impl Text {
     /// Draws text, on several lines if needed, and returns its size. A color of 0 only measures it.
-    unsafe fn put(&self, text: &str, size: i32, bold: bool, color: u32, x: f32, y: f32, width: f32) -> (f32, f32) {
+    unsafe fn put(&self, text: &str, size: f32, bold: bool, color: u32, x: f32, y: f32, width: f32, align: &str) -> (f32, f32) {
         unsafe {
             let (mut family, mut font, mut bounds) = (std::ptr::null_mut(), std::ptr::null_mut(), RectF::default());
             GdipCreateFontFamilyFromName(if bold { w!("Segoe UI Semibold") } else { w!("Segoe UI") }, std::ptr::null_mut(), &mut family);
-            GdipCreateFont(family, (size * self.dpi / 96) as f32, FontStyleRegular.0, UnitPixel, &mut font);
+            GdipCreateFont(family, size * self.dpi as f32 / 96.0, FontStyleRegular.0, UnitPixel, &mut font);
             GdipDeleteFontFamily(family);
-            let (text, room) = (HSTRING::from(text), RectF { X: x, Y: y, Width: width, Height: 4000.0 });
-            GdipMeasureString(self.graphics, &text, -1, font, &room, std::ptr::null(), &mut bounds, &mut 0, &mut 0);
+            let (htext, room) = (HSTRING::from(text), RectF { X: x, Y: y, Width: width, Height: 4000.0 });
+            GdipMeasureString(self.graphics, &htext, -1, font, &room, std::ptr::null(), &mut bounds, &mut 0, &mut 0);
             if color != 0 {
+                let dx = match align {
+                    "center" => (width - bounds.Width) / 2.0,
+                    "right" => width - bounds.Width,
+                    _ => 0.0,
+                };
+                let place = RectF { X: x + dx, Y: y, Width: width, Height: bounds.Height + 4.0 };
                 let mut brush = std::ptr::null_mut();
                 GdipCreateSolidFill(color, &mut brush);
-                GdipDrawString(self.graphics, &text, -1, font, &room, std::ptr::null(), brush as _);
+                GdipDrawString(self.graphics, &htext, -1, font, &place, std::ptr::null(), brush as _);
                 GdipDeleteBrush(brush as _);
             }
             GdipDeleteFont(font);
@@ -226,19 +252,87 @@ pub unsafe fn fill(graphics: *mut GpGraphics, [x, y, w, h]: [f32; 4], round: f32
     }
 }
 
-unsafe fn draw(dc: HDC, dpi: i32, release: &Release, hover: Option<Button>, glass: bool) -> Result<(HBITMAP, SIZE, [(Button, RECT); 2])> {
+/// The thin outline of a box with round corners.
+pub unsafe fn outline(graphics: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32, round: f32, rgb: u32, width: f32) {
+    unsafe {
+        let path = rounded(x, y, w, h, round);
+        let mut pen = std::ptr::null_mut();
+        GdipCreatePen1(rgb, width, UnitPixel, &mut pen);
+        GdipDrawPath(graphics, pen, path);
+        GdipDeletePen(pen);
+        GdipDeletePath(path);
+    }
+}
+
+/// Faint topographic lines under the glass, like the Aurora Hub background.
+unsafe fn contours(graphics: *mut GpGraphics, width: f32, height: f32, scale: f32) {
+    unsafe {
+        let mut pen = std::ptr::null_mut();
+        GdipCreatePen1(CONTOUR, (1.0 * scale).max(1.0), UnitPixel, &mut pen);
+        for ring in 0..7 {
+            let mut points: Vec<PointF> = Vec::with_capacity(90);
+            let center_x = width * (0.18 + 0.13 * ring as f32);
+            let center_y = height * (0.14 + 0.09 * (ring % 4) as f32);
+            let base = (width * (0.28 + 0.055 * ring as f32)).max(height * 0.34);
+            for n in 0..90 {
+                let t = n as f32 / 90.0 * std::f32::consts::TAU;
+                let wobble = 1.0 + 0.16 * (t * 3.0 + ring as f32 * 0.9).sin() + 0.07 * (t * 5.0 - ring as f32 * 0.4).cos();
+                points.push(PointF {
+                    X: center_x + base * 1.35 * wobble * t.cos(),
+                    Y: center_y + base * 0.72 * wobble * t.sin(),
+                });
+            }
+            GdipDrawLines(graphics, pen, points.as_ptr(), points.len() as i32);
+        }
+        // One clean line across the bottom fade, open rather than a loop.
+        for line in 0..3 {
+            let mut points: Vec<PointF> = Vec::with_capacity(48);
+            let at = height * (0.68 + 0.12 * line as f32);
+            for n in 0..48 {
+                let x = width * n as f32 / 47.0;
+                let y = at + (x / width * 5.5 + line as f32 * 1.7).sin() * height * 0.035 + (x / width * 2.2).cos() * height * 0.02;
+                points.push(PointF { X: x, Y: y });
+            }
+            GdipDrawLines(graphics, pen, points.as_ptr(), points.len() as i32);
+        }
+        GdipDeletePen(pen);
+    }
+}
+
+unsafe fn draw(dc: HDC, dpi: i32, release: &Release, hover: Option<Button>, glass: bool, opacity: f32) -> Result<(HBITMAP, SIZE, [(Button, RECT); 2])> {
     unsafe {
         let px = |n: i32| (n * dpi / 96) as f32;
+        let scale = dpi as f32 / 96.0;
         let (left, inner) = (px(PAD), px(WIDTH - 2 * PAD));
-        let (list_top, dot) = (px(112), px(16));
 
-        // The list decides the height.
-        let mut graphics = std::ptr::null_mut();
-        GdipCreateFromHDC(dc, &mut graphics);
-        let measure = Text { graphics, dpi };
-        let heights: Vec<f32> = release.changes.iter().map(|c| measure.put(c, 14, false, 0, 0.0, 0.0, inner - dot).1 + px(6)).collect();
-        GdipDeleteGraphics(graphics);
-        let (width, height) = (px(WIDTH), list_top + heights.iter().sum::<f32>() + px(14 + BUTTON.1 + PAD));
+        // Measure first, so the box always fits its words and no line is clipped.
+        let mut measure_graphics = std::ptr::null_mut();
+        GdipCreateFromHDC(dc, &mut measure_graphics);
+        let measure = Text { graphics: measure_graphics, dpi };
+        let beside = left + px(LOGO) + px(14);
+        let title_width = px(WIDTH - PAD) - beside;
+        let headline = format!("Aurora Vision {} is here", release.version);
+        let (_, title_h) = measure.put(&headline, 20.5, true, 0, 0.0, 0.0, title_width, "left");
+        let (_, version_h) = measure.put(&format!("You have {VERSION}"), 13.0, false, 0, 0.0, 0.0, title_width, "left");
+        let title_top = px(PAD - 2);
+        let version_top = title_top + title_h + px(1);
+        let header_bottom = (version_top + version_h).max(px(PAD + LOGO));
+
+        let card_top = header_bottom + px(36);
+        let card_pad = px(16);
+        let change_x = left + card_pad + px(15);
+        let change_width = (px(WIDTH - PAD) - card_pad) - change_x;
+        let changes: Vec<(f32, f32)> = release.changes.iter().map(|change| {
+            let (_, h) = measure.put(change, 14.0, false, 0, 0.0, 0.0, change_width, "left");
+            (h, h)
+        }).collect();
+        let changes_height = changes.iter().enumerate().fold(0.0_f32, |all, (n, (h, _))| all + h + px(if n + 1 == changes.len() { 0 } else { 10 }));
+        let card_height = if release.changes.is_empty() { 0.0 } else { card_pad * 2.0 + changes_height };
+        let label_y = card_top - px(22);
+        let buttons_top = if release.changes.is_empty() { header_bottom + px(24) } else { card_top + card_height + px(22) };
+        let height = buttons_top + px(BUTTON.1) + px(24);
+        let width = px(WIDTH);
+        GdipDeleteGraphics(measure_graphics);
 
         let size = SIZE { cx: width.ceil() as i32, cy: height.ceil() as i32 };
         let info = BITMAPINFO {
@@ -257,55 +351,82 @@ unsafe fn draw(dc: HDC, dpi: i32, release: &Release, hover: Option<Button>, glas
         const PREMULTIPLIED: i32 = 0xE200B;
         let mut image = std::ptr::null_mut();
         GdipCreateBitmapFromScan0(size.cx, size.cy, size.cx * 4, PREMULTIPLIED, Some(pixels as _), &mut image);
+        let mut graphics = std::ptr::null_mut();
         GdipGetImageGraphicsContext(image as _, &mut graphics);
         GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
         GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAlias);
+        GdipGraphicsClear(graphics, BACK_BOTTOM);
 
-        // Windows makes the corners round.
-        GdipGraphicsClear(graphics, 0xFF17171A);
+        // Dark glass with a soft vertical fade and quiet contour lines.
+        fill(graphics, [0.0, 0.0, width, height], 0.0, (BACK_TOP, BACK_BOTTOM), false);
+        contours(graphics, width, height, scale);
 
+        // Header: camera lens tile, title and version line.
         let text = Text { graphics, dpi };
-        let beside = left + px(ICON + 14);
-        text.put(&format!("Aurora Vision {} is here", release.version), 19, true, 0xFFFFFFFF, beside, px(PAD - 5), inner);
-        text.put(&format!("You have {VERSION}"), 14, false, 0xFF9A9AA0, beside, px(PAD + 20), inner);
-        let mut y = list_top;
+        text.put(&headline, 20.5, true, TEXT, beside, title_top, title_width, "left");
+        text.put(&format!("You have {VERSION}"), 13.0, false, DIM, beside, version_top, title_width, "left");
+
         if !release.changes.is_empty() {
-            text.put("What is new", 14, true, 0xFF9A9AA0, left - px(2), px(84), inner);
-        }
-        for (change, height) in release.changes.iter().zip(&heights) {
-            fill(graphics, [left + px(2), y + px(8), px(5), px(5)], px(5) / 2.0, (0xFFD8D8DC, 0xFFD8D8DC), false);
-            text.put(change, 15, false, 0xFFF2F2F4, left + dot, y, inner - dot);
-            y += height;
+            text.put("What is new", 12.5, true, DIM, left + px(2), label_y, inner, "left");
+            fill(graphics, [left, card_top, inner, card_height], px(12), (CARD, CARD), false);
+            outline(graphics, left + 0.5, card_top + 0.5, inner - 1.0, card_height - 1.0, px(12), HAIRLINE, px(1));
+            let mut y = card_top + card_pad;
+            for (change, (h, _)) in release.changes.iter().zip(&changes) {
+                fill(graphics, [left + card_pad + px(2), y + h * 0.42 - px(2), px(4), px(4)], px(2), (DIM, DIM), false);
+                text.put(change, 14.0, false, BODY, change_x, y, change_width, "left");
+                y += h + px(10);
+            }
         }
 
-        let top = height - px(PAD + BUTTON.1);
+        // Buttons: quiet Later and bright Update now.
         let (w, h) = (px(BUTTON.0), px(BUTTON.1));
         let right = width - px(PAD);
         let areas = [(Button::Later, right - 2.0 * w - px(10)), (Button::Update, right - w)];
         for (button, x) in areas {
             let over = hover == Some(button);
-            let (label, colors, front) = match button {
-                Button::Later => ("Later", if over { (0xFF34343A, 0xFF34343A) } else { (0xFF25252A, 0xFF25252A) }, 0xFFF2F2F4),
-                Button::Update => ("Update now", if over { (0xFFFFFFFF, 0xFFFFFFFF) } else { (0xFFE8E8EA, 0xFFE8E8EA) }, 0xFF0B0B0D),
+            let (label, fill_colors, border, front) = match button {
+                Button::Later => (
+                    "Later",
+                    if over { (WAIN_HOVER, WAIN_HOVER) } else { (WAIN, WAIN) },
+                    if over { 0xFF4A4A52 } else { HAIRLINE },
+                    if over { WHITE } else { TEXT },
+                ),
+                Button::Update => (
+                    "Update now",
+                    if over { (0xFFFFFFFF, 0xFFFFFFFF) } else { (0xFFE9E9EC, 0xFFE9E9EC) },
+                    0xFFFFFFFF,
+                    ON_LIGHT,
+                ),
             };
-            fill(graphics, [x, top, w, h], px(9), colors, true);
-            let (wide, high) = text.put(label, 14, true, 0, 0.0, 0.0, 1000.0);
-            text.put(label, 14, true, front, x + (w - wide) / 2.0, top + (h - high) / 2.0, 1000.0);
+            fill(graphics, [x, buttons_top, w, h], px(10), fill_colors, false);
+            if button == Button::Later {
+                outline(graphics, x + 0.5, buttons_top + 0.5, w - 1.0, h - 1.0, px(10), border, px(1));
+            }
+            let (_, text_h) = text.put(label, 13.5, true, 0, 0.0, 0.0, 1000.0, "left");
+            text.put(label, 13.5, true, front, x, buttons_top + (h - text_h) / 2.0 - px(1), w, "center");
         }
+
+        // A fine bright edge keeps the card readable over dark and light wallpaper.
+        outline(graphics, px(1), px(1), width - px(2), height - px(2), px(RADIUS - 1), 0xFF3A3A40, px(1));
+        // Highlight along the top edge.
+        fill(graphics, [px(RADIUS), px(1), width - px(2 * RADIUS), px(1)], 0.0, (0x33FFFFFF, 0x33FFFFFF), true);
         GdipDeleteGraphics(graphics);
         GdipDisposeImage(image as _);
 
-        if let Ok(icon) = crate::load_icon(5, px(ICON) as i32) {
+        if let Ok(icon) = crate::load_icon(5, px(LOGO) as i32) {
             let old = SelectObject(dc, bitmap.into());
-            let _ = DrawIconEx(dc, left as i32, (px(PAD - 2)) as i32, icon, px(ICON) as i32, px(ICON) as i32, 0, None, DI_NORMAL);
+            let _ = DrawIconEx(dc, left as i32, px(PAD - 2) as i32, icon, px(LOGO) as i32, px(LOGO) as i32, 0, None, DI_NORMAL);
             SelectObject(dc, old);
             let _ = DestroyIcon(icon);
         }
         if glass {
             let _ = GdiFlush();
-            crate::glass::soften(std::slice::from_raw_parts_mut(pixels as *mut u32, (size.cx * size.cy) as usize), size.cx as usize, &RECT { right: size.cx, bottom: size.cy, ..Default::default() }, |_| |_| false);
+            let pixels = std::slice::from_raw_parts_mut(pixels as *mut u32, (size.cx * size.cy) as usize);
+            crate::glass::soften(pixels, size.cx as usize, &RECT { right: size.cx, bottom: size.cy, ..Default::default() }, |_| |_| false);
+            crate::glass::mask_round(pixels, size.cx as usize, size.cy as usize, (RADIUS * dpi / 96).max(1));
+            crate::glass::fade(pixels, opacity);
         }
-        let place = |x: f32| RECT { left: x as i32, top: top as i32, right: (x + w) as i32, bottom: (top + h) as i32 };
+        let place = |x: f32| RECT { left: x as i32, top: buttons_top as i32, right: (x + w) as i32, bottom: (buttons_top + h) as i32 };
         Ok((bitmap, size, areas.map(|(b, x)| (b, place(x)))))
     }
 }

@@ -1,10 +1,12 @@
-//! The menu of the tray icon and the lists in the settings, on the same glass as the settings, or just as dark without it.
+//! The menu of the tray icon and the lists in the settings: dark glass with faint contour lines.
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::GdiPlus::{
-    GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipGetImageGraphicsContext, GdipGraphicsClear, GdipSetSmoothingMode, GdiplusShutdown,
-    GdiplusStartup, GdiplusStartupInput, SmoothingModeAntiAlias,
+    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromScan0, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
+    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDisposeImage, GdipDrawLines, GdipDrawPath, GdipFillPath, GdipGetImageGraphicsContext,
+    GdipGraphicsClear, GdipSetPenLineJoin, GdipSetSmoothingMode, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpGraphics, LineJoinRound, PointF,
+    SmoothingModeAntiAlias, UnitPixel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -15,17 +17,38 @@ use windows::core::{PCWSTR, Result, w};
 pub type Entry = (usize, String, String);
 
 // Sizes are for a 96 DPI screen and scaled when used.
-const ROW: i32 = 32;
-const LINE: i32 = 9;
-/// Around all rows, and between the edge of a row and its text.
-const EDGE: i32 = 6;
-const INSET: i32 = 12;
+const ROW: i32 = 40;
+const LINE: i32 = 10;
+/// Around all rows.
+const EDGE: i32 = 8;
+/// Between the edge of a row and its text.
+const INSET: i32 = 14;
+/// Between the label and the shortcut keycaps.
+const KEY_GAP: i32 = 18;
+const KEY_PAD: i32 = 8;
+const KEY_HEIGHT: i32 = 24;
+const RADIUS: i32 = 14;
+const MIN_WIDTH: i32 = 232;
 /// Free space to the edges of the screen.
 const AWAY: i32 = 8;
+
+// Colours as 0xRRGGBB. Black, greys and white only.
+const BACK: u32 = 0x111113;
+const CONTOUR: u32 = 0x242428;
+const SEP: u32 = 0x2E2E33;
+const BORDER: u32 = 0x3A3A42;
+const HOVER: u32 = 0x2C2C33;
+const HOVER_LINE: u32 = 0x414149;
+const TEXT: u32 = 0xF5F5F7;
+const WHITE: u32 = 0xFFFFFF;
+const DIM: u32 = 0xB4B4BC;
+const KEY_BG: u32 = 0x1C1C20;
+const KEY_LINE: u32 = 0x38383F;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// The user went to another window.
 const WM_LEFT: u32 = WM_APP;
+const FADE_TIMER: usize = 9;
 
 /// Shows it at the mouse, or under a box on the screen and at least as wide, until the user picks something, and returns that, or 0.
 /// None when it can't be drawn. The normal menu of Windows does the job then.
@@ -51,14 +74,15 @@ unsafe fn run(entries: &[Entry], under: Option<RECT>) -> Result<usize> {
             return Ok(0);
         }
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        RegisterClassW(&WNDCLASSW {
+        let _ = RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(on_message),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: class,
             ..Default::default()
         });
-        let window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, class, w!("Aurora Vision menu"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
+        // No WS_EX_LAYERED: DWM honours the alpha of the window surface and blurs what is behind it.
+        let window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, class, w!("Aurora Vision menu"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
         let glass = crate::glass::enable(window);
         let mut gdi_plus = 0;
         let input = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
@@ -72,10 +96,14 @@ unsafe fn run(entries: &[Entry], under: Option<RECT>) -> Result<usize> {
         }
         let dpi = crate::screens::dpi(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST));
         let font = CreateFontW(
-            -14 * dpi / 96, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
+            -15 * dpi / 96, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
         );
-        let result = Menu { window, entries, under, dpi, font, width: 0, glass }.talk();
+        let key_font = CreateFontW(
+            -12 * dpi / 96, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
+        );
+        let result = Menu { window, entries, dpi, font, key_font, width: 0, height: 0, key_widths: Vec::new(), glass }.talk(under);
         let _ = DeleteObject(font.into());
+        let _ = DeleteObject(key_font.into());
         GdiplusShutdown(gdi_plus);
         let _ = DestroyWindow(window);
         result
@@ -85,11 +113,14 @@ unsafe fn run(entries: &[Entry], under: Option<RECT>) -> Result<usize> {
 struct Menu<'a> {
     window: HWND,
     entries: &'a [Entry],
-    under: Option<RECT>,
     dpi: i32,
     font: HFONT,
+    key_font: HFONT,
     width: i32,
-    /// Windows 10 can't, and it can be turned off.
+    height: i32,
+    /// The width of each shortcut text, in pixels.
+    key_widths: Vec<i32>,
+    /// Windows can blur behind the window and honour its alpha.
     glass: bool,
 }
 
@@ -98,54 +129,110 @@ impl Menu<'_> {
         n * self.dpi / 96
     }
 
-    /// Where every row starts and ends, and the height of all.
-    fn rows(&self) -> (Vec<(i32, i32)>, i32) {
-        let mut y = self.px(EDGE);
-        let rows = self.entries.iter().map(|e| {
-            let top = y;
-            y += self.px(if e.0 == 0 { LINE } else { ROW });
-            (top, y)
-        });
-        let rows = rows.collect();
-        (rows, y + self.px(EDGE))
+    fn scale(&self) -> f32 {
+        self.dpi as f32 / 96.0
     }
 
-    unsafe fn text_width(&self, dc: HDC, text: &str) -> i32 {
-        let mut size = SIZE::default();
-        let _ = unsafe { GetTextExtentPoint32W(dc, &text.encode_utf16().collect::<Vec<_>>(), &mut size) };
-        size.cx
+    unsafe fn width_of(dc: HDC, font: HFONT, text: &str) -> i32 {
+        unsafe {
+            let old = SelectObject(dc, font.into());
+            let mut size = SIZE::default();
+            let _ = GetTextExtentPoint32W(dc, &text.encode_utf16().collect::<Vec<_>>(), &mut size);
+            SelectObject(dc, old);
+            size.cx
+        }
     }
 
-    unsafe fn talk(mut self) -> Result<usize> {
+    /// The shortcut pill of a row.
+    fn key_area(&self, top: i32, bottom: i32, text_width: i32) -> RECT {
+        let height = self.px(KEY_HEIGHT);
+        let width = text_width + self.px(2 * KEY_PAD);
+        let right = self.width - self.px(EDGE + INSET);
+        let centre = (top + bottom) / 2;
+        RECT { left: right - width, top: centre - height / 2, right, bottom: centre + height / 2 }
+    }
+
+    unsafe fn talk(mut self, under: Option<RECT>) -> Result<usize> {
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let old = SelectObject(dc, self.font.into());
-            let widest = |part: fn(&Entry) -> &str| self.entries.iter().map(|e| self.text_width(dc, part(e))).max().unwrap_or(0);
-            let (text, key) = (widest(|e| &e.1), widest(|e| &e.2));
-            SelectObject(dc, old);
+            let mut max_label = 0;
+            let mut max_key = 0;
+            let mut key_widths = Vec::with_capacity(self.entries.len());
+            for entry in self.entries {
+                if entry.0 == 0 {
+                    key_widths.push(0);
+                    continue;
+                }
+                max_label = max_label.max(Self::width_of(dc, self.font, &entry.1));
+                let key = if entry.2.is_empty() { 0 } else { Self::width_of(dc, self.key_font, &entry.2) };
+                max_key = max_key.max(key);
+                key_widths.push(key);
+            }
             let _ = DeleteDC(dc);
-            self.width = (text + key + self.px(2 * (EDGE + INSET) + 36)).max(self.under.map_or(0, |b| b.right - b.left));
 
-            let (rows, height) = self.rows();
+            let has_keys = max_key > 0;
+            let key_column = if has_keys { self.px(KEY_GAP) + max_key + self.px(2 * KEY_PAD) } else { 0 };
+            let mut width = (max_label + key_column + self.px(2 * (EDGE + INSET) + 8)).max(self.px(MIN_WIDTH));
+
+            let mut heights = Vec::with_capacity(self.entries.len());
+            let mut full_height = self.px(EDGE);
+            for entry in self.entries {
+                let height = self.px(if entry.0 == 0 { LINE } else { ROW });
+                heights.push(height);
+                full_height += height;
+            }
+            let full_height = full_height + self.px(EDGE);
+
             let mut mouse = POINT::default();
-            match self.under {
+            match under {
                 Some(b) => mouse = POINT { x: b.right - 1, y: b.bottom - 1 },
                 None => GetCursorPos(&mut mouse)?,
             }
             let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST), &mut screen);
+            let work = screen.rcWork;
+            let away = self.px(AWAY);
+            let room = (work.right - work.left - 2 * away).max(self.px(MIN_WIDTH));
+            width = width.min(room);
+            let tall = (work.bottom - work.top - 2 * away).max(self.px(ROW + 2 * EDGE));
+            self.width = width;
+            self.height = full_height.min(tall);
+            self.key_widths = key_widths;
+            let inner = self.height - 2 * self.px(EDGE);
+            // Only the rows that fit are shown. A long list scrolls with the mouse wheel and follows the arrow keys.
+            let layout = |start: usize| -> (Vec<(usize, i32, i32)>, usize) {
+                let mut y = self.px(EDGE);
+                let mut shown = Vec::new();
+                let mut end = start;
+                for n in start..self.entries.len() {
+                    let height = heights[n];
+                    if y + height > self.px(EDGE) + inner && !shown.is_empty() {
+                        break;
+                    }
+                    shown.push((n, y, y + height));
+                    y += height;
+                    end = n + 1;
+                }
+                (shown, end)
+            };
+            let mut start = 0usize;
+            let (mut shown, mut end) = layout(start);
+
             // At the mouse is under a box without a size. The right edges of a box and its list are in line.
-            let near = self.under.unwrap_or(RECT { left: mouse.x, top: mouse.y, right: mouse.x + self.width, bottom: mouse.y });
-            let (x, y) = place(near, (self.width, height), screen.rcWork, self.px(AWAY));
-            SetWindowPos(self.window, None, x, y, self.width, height, SWP_NOZORDER | SWP_NOACTIVATE)?;
-            let mut alpha = 0u8;
-            let _ = SetLayeredWindowAttributes(self.window, COLORREF(0), alpha, LWA_ALPHA);
+            let near = under.unwrap_or(RECT { left: mouse.x, top: mouse.y, right: mouse.x + self.width, bottom: mouse.y });
+            let (x, y) = place(near, (self.width, self.height), work, away);
+            SetWindowPos(self.window, None, x, y, self.width, self.height, SWP_NOZORDER | SWP_NOACTIVATE)?;
+
+            let mut chosen = None;
+            let mut opacity = if self.glass { 0.0 } else { 1.0 };
+            self.present(&shown, chosen, opacity)?;
             let _ = ShowWindow(self.window, SW_SHOW);
-            SetTimer(Some(self.window), 9, 15, None);
+            if self.glass {
+                SetTimer(Some(self.window), FADE_TIMER, 16, None);
+            }
             // Leaving it closes it, and that needs it to be in front first.
             let _ = SetForegroundWindow(self.window);
 
-            let mut chosen = None;
             let mut message = MSG::default();
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
                 if message.hwnd != self.window {
@@ -153,17 +240,32 @@ impl Menu<'_> {
                     continue;
                 }
                 let y = (message.lParam.0 >> 16) as i16 as i32;
-                let under = rows.iter().position(|(top, bottom)| (*top..*bottom).contains(&y)).filter(|n| self.entries[*n].0 != 0);
+                let under = shown.iter().find(|(_, top, bottom)| (*top..*bottom).contains(&y)).map(|(n, ..)| *n).filter(|n| self.entries[*n].0 != 0);
                 let new = match message.message {
                     WM_LEFT | WM_CLOSE => return Ok(0),
                     // Fades in for a moment, then the timer stops.
-                    WM_TIMER => {
-                        alpha = alpha.saturating_add(38);
-                        let _ = SetLayeredWindowAttributes(self.window, COLORREF(0), alpha, LWA_ALPHA);
-                        if alpha >= 255 {
-                            let _ = KillTimer(Some(self.window), 9);
+                    WM_TIMER if message.wParam.0 == FADE_TIMER => {
+                        opacity = (opacity + 0.18).min(1.0);
+                        if opacity >= 1.0 {
+                            let _ = KillTimer(Some(self.window), FADE_TIMER);
                         }
-                        self.present(&rows, height, chosen)?;
+                        self.present(&shown, chosen, opacity)?;
+                        continue;
+                    }
+                    WM_MOUSEWHEEL => {
+                        let delta = (message.wParam.0 >> 16) as i16 as i32;
+                        if delta > 0 && start > 0 {
+                            start -= 1;
+                        } else if delta < 0 && end < self.entries.len() {
+                            start += 1;
+                        } else {
+                            continue;
+                        }
+                        let (next_shown, next_end) = layout(start);
+                        shown = next_shown;
+                        end = next_end;
+                        chosen = chosen.filter(|n| shown.iter().any(|(index, ..)| index == n));
+                        self.present(&shown, chosen, opacity)?;
                         continue;
                     }
                     WM_MOUSEMOVE => {
@@ -172,7 +274,7 @@ impl Menu<'_> {
                         under
                     }
                     WM_MOUSELEAVE => None,
-                    WM_LBUTTONUP | WM_RBUTTONUP if under.is_some() => return Ok(under.map_or(0, |n| self.entries[n].0)),
+                    WM_LBUTTONUP | WM_RBUTTONUP if under.is_some() => return Ok(under.filter(|n| self.entries[*n].0 != 0).map_or(0, |n| self.entries[n].0)),
                     WM_KEYDOWN => match VIRTUAL_KEY(message.wParam.0 as u16) {
                         VK_ESCAPE => return Ok(0),
                         VK_RETURN | VK_SPACE if chosen.is_some() => return Ok(chosen.map_or(0, |n: usize| self.entries[n].0)),
@@ -182,7 +284,7 @@ impl Menu<'_> {
                     },
                     WM_PAINT => {
                         let _ = ValidateRect(Some(self.window), None);
-                        self.present(&rows, height, chosen)?;
+                        self.present(&shown, chosen, opacity)?;
                         continue;
                     }
                     _ => {
@@ -192,7 +294,28 @@ impl Menu<'_> {
                 };
                 if new != chosen {
                     chosen = new;
-                    self.present(&rows, height, chosen)?;
+                    // The arrow keys may go past what fits on the screen.
+                    if let Some(n) = chosen
+                        && !shown.iter().any(|(index, ..)| *index == n)
+                    {
+                        if n < start {
+                            start = n;
+                        } else {
+                            while start + 1 < self.entries.len() {
+                                start += 1;
+                                let (next_shown, next_end) = layout(start);
+                                if next_shown.iter().any(|(index, ..)| *index == n) {
+                                    shown = next_shown;
+                                    end = next_end;
+                                    break;
+                                }
+                            }
+                        }
+                        let (next_shown, next_end) = layout(start);
+                        shown = next_shown;
+                        end = next_end;
+                    }
+                    self.present(&shown, chosen, opacity)?;
                 }
             }
             // The app is ending, and its own loop has to know that too.
@@ -201,9 +324,9 @@ impl Menu<'_> {
         }
     }
 
-    unsafe fn present(&self, rows: &[(i32, i32)], height: i32, chosen: Option<usize>) -> Result<()> {
+    unsafe fn present(&self, shown: &[(usize, i32, i32)], chosen: Option<usize>, opacity: f32) -> Result<()> {
         unsafe {
-            let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: self.width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..Default::default() };
+            let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: self.width, biHeight: -self.height, biPlanes: 1, biBitCount: 32, ..Default::default() };
             let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
             let dc = CreateCompatibleDC(None);
             let mut pixels = std::ptr::null_mut();
@@ -216,51 +339,145 @@ impl Menu<'_> {
             };
             const PREMULTIPLIED: i32 = 0xE200B;
             let (mut image, mut graphics) = (std::ptr::null_mut(), std::ptr::null_mut());
-            GdipCreateBitmapFromScan0(self.width, height, self.width * 4, PREMULTIPLIED, Some(pixels as _), &mut image);
+            GdipCreateBitmapFromScan0(self.width, self.height, self.width * 4, PREMULTIPLIED, Some(pixels as _), &mut image);
             GdipGetImageGraphicsContext(image as _, &mut graphics);
             GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-            GdipGraphicsClear(graphics, 0xFF0A0A0B);
+            GdipGraphicsClear(graphics, 0xFF000000 | BACK);
+            contours(graphics, self.width as f32, self.height as f32, self.scale());
+
             let (left, right) = (self.px(EDGE), self.width - self.px(EDGE));
-            for (n, (entry, (top, bottom))) in self.entries.iter().zip(rows).enumerate() {
+            for (index, top, bottom) in shown {
+                let entry = &self.entries[*index];
                 if entry.0 == 0 {
-                    let area = [left + self.px(INSET), (top + bottom) / 2, right - left - self.px(2 * INSET), self.px(1)].map(|n| n as f32);
-                    crate::popup::fill(graphics, area, 0.4, (0xFF26262A, 0xFF26262A), true);
-                } else if chosen == Some(n) {
-                    let area = [left, *top, right - left, bottom - top].map(|n| n as f32);
-                    crate::popup::fill(graphics, area, self.px(8) as f32, (0xFF252529, 0xFF252529), true);
+                    let area = [left + self.px(INSET), (top + bottom) / 2, right - left - self.px(2 * INSET), self.px(1).max(1)].map(|n| n as f32);
+                    fill_round(graphics, area, (area[3] / 2.0).max(1.0), SEP);
+                } else if chosen == Some(*index) {
+                    let area = [left as f32, *top as f32, (right - left) as f32, (bottom - top) as f32];
+                    let radius = self.px(10) as f32;
+                    fill_round(graphics, area, radius, HOVER);
+                    stroke_round(graphics, area, radius, HOVER_LINE, 1.0 * self.scale());
+                }
+                if entry.0 != 0 && !entry.2.is_empty() {
+                    let key = self.key_area(*top, *bottom, self.key_widths[*index]);
+                    let area = [key.left as f32, key.top as f32, (key.right - key.left) as f32, (key.bottom - key.top) as f32];
+                    let radius = self.px(7) as f32;
+                    fill_round(graphics, area, radius, KEY_BG);
+                    stroke_round(graphics, area, radius, KEY_LINE, 1.0 * self.scale());
                 }
             }
-            if !self.glass {
-                // A line around it, or it would not stand out from the settings.
-                let (line, wide, high) = (self.px(1).max(1), self.width, height);
-                for area in [[0, 0, wide, line], [0, high - line, wide, line], [0, 0, line, high], [wide - line, 0, line, high]] {
-                    crate::popup::fill(graphics, area.map(|n| n as f32), 0.4, (0xFF26262A, 0xFF26262A), true);
-                }
-            }
+            // A fine line around the glass panel.
+            let radius = self.px(RADIUS) as f32;
+            stroke_round(graphics, [0.5, 0.5, self.width as f32 - 1.0, self.height as f32 - 1.0], radius, BORDER, 1.0 * self.scale());
             GdipDeleteGraphics(graphics);
             GdipDisposeImage(image as _);
 
             let old = SelectObject(dc, bitmap.into());
-            for ((_, text, key), (top, bottom)) in self.entries.iter().zip(rows) {
-                let area = RECT { left: left + self.px(INSET), top: *top, right: right - self.px(INSET), bottom: *bottom };
-                for (text, color, side) in [(text, 0xF2F2F4, DT_LEFT), (key, 0x9A9AA0, DT_RIGHT)] {
-                    if !text.is_empty() {
-                        crate::glass::text(dc, self.font, &mut text.encode_utf16().collect::<Vec<_>>(), area, (color, color), side | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    }
+            for (index, top, bottom) in shown {
+                let entry = &self.entries[*index];
+                if entry.0 == 0 {
+                    continue;
+                }
+                let selected = chosen == Some(*index);
+                let key = if entry.2.is_empty() { None } else { Some(self.key_area(*top, *bottom, self.key_widths[*index])) };
+                let text_right = key.map_or(right - self.px(INSET), |k| k.left - self.px(KEY_GAP));
+                let area = RECT { left: left + self.px(INSET), top: *top, right: text_right, bottom: *bottom };
+                if area.right > area.left {
+                    let rgb = if selected { WHITE } else { TEXT };
+                    let mut text: Vec<u16> = entry.1.encode_utf16().collect();
+                    crate::glass::text(dc, self.font, &mut text, area, (rgb, rgb), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                }
+                if let Some(key) = key
+                    && key.right > key.left
+                {
+                    let rgb = if selected { WHITE } else { DIM };
+                    let mut text: Vec<u16> = entry.2.encode_utf16().collect();
+                    crate::glass::text(dc, self.key_font, &mut text, key, (rgb, rgb), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 }
             }
             let _ = GdiFlush();
+            let pixels = std::slice::from_raw_parts_mut(pixels as *mut u32, (self.width * self.height) as usize);
             if self.glass {
-                crate::glass::soften(std::slice::from_raw_parts_mut(pixels as *mut u32, (self.width * height) as usize), self.width as usize, &RECT { right: self.width, bottom: height, ..Default::default() }, |_| |_| false);
+                crate::glass::soften(pixels, self.width as usize, &RECT { right: self.width, bottom: self.height, ..Default::default() }, |_| |_| false);
+                crate::glass::fade(pixels, opacity);
+                crate::glass::mask_round(pixels, self.width as usize, self.height as usize, self.px(RADIUS));
             }
             let screen = GetDC(Some(self.window));
-            let _ = BitBlt(screen, 0, 0, self.width, height, Some(dc), 0, 0, SRCCOPY);
+            let _ = BitBlt(screen, 0, 0, self.width, self.height, Some(dc), 0, 0, SRCCOPY);
             ReleaseDC(Some(self.window), screen);
             SelectObject(dc, old);
             let _ = DeleteObject(bitmap.into());
             let _ = DeleteDC(dc);
             Ok(())
         }
+    }
+}
+
+/// A rounded box filled with one colour.
+unsafe fn fill_round(graphics: *mut GpGraphics, [x, y, w, h]: [f32; 4], radius: f32, rgb: u32) {
+    unsafe {
+        let path = rounded_path(x, y, w, h, radius);
+        let mut brush = std::ptr::null_mut();
+        GdipCreateSolidFill(0xFF000000 | rgb, &mut brush);
+        GdipFillPath(graphics, brush as _, path);
+        GdipDeleteBrush(brush as _);
+        GdipDeletePath(path);
+    }
+}
+
+/// A rounded outline.
+unsafe fn stroke_round(graphics: *mut GpGraphics, [x, y, w, h]: [f32; 4], radius: f32, rgb: u32, width: f32) {
+    unsafe {
+        let path = rounded_path(x, y, w, h, radius);
+        let mut pen = std::ptr::null_mut();
+        GdipCreatePen1(0xFF000000 | rgb, width.max(1.0), UnitPixel, &mut pen);
+        GdipDrawPath(graphics, pen, path);
+        GdipDeletePen(pen);
+        GdipDeletePath(path);
+    }
+}
+
+unsafe fn rounded_path(x: f32, y: f32, width: f32, height: f32, radius: f32) -> *mut windows::Win32::Graphics::GdiPlus::GpPath {
+    unsafe {
+        let mut path = std::ptr::null_mut();
+        GdipCreatePath(FillModeAlternate, &mut path);
+        let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
+        let d = radius * 2.0;
+        let (r, b) = (x + width, y + height);
+        for (ax, ay, start) in [(x, y, 180.0), (r - d, y, 270.0), (r - d, b - d, 0.0), (x, b - d, 90.0)] {
+            GdipAddPathArc(path, ax, ay, d, d, start, 90.0);
+        }
+        GdipClosePathFigure(path);
+        path
+    }
+}
+
+/// Faint topographic loops, like the rest of Aurora's apps. They stay inside the panel.
+unsafe fn contours(graphics: *mut GpGraphics, width: f32, height: f32, scale: f32) {
+    unsafe {
+        let mut pen = std::ptr::null_mut();
+        GdipCreatePen1(0xFF000000 | CONTOUR, (1.0 * scale).max(1.0), UnitPixel, &mut pen);
+        GdipSetPenLineJoin(pen, LineJoinRound);
+        let margin = 5.0 * scale;
+        const LOOPS: [((f32, f32), (f32, f32), u32); 3] = [
+            ((0.18, 0.24), (0.16, 0.20), 1),
+            ((0.82, 0.72), (0.17, 0.20), 2),
+            ((0.48, 0.86), (0.27, 0.10), 3),
+        ];
+        for ((cx, cy), (rx, ry), phase) in LOOPS {
+            for ring in 1..=3 {
+                let size = ring as f32 * 0.34;
+                let mut points = Vec::with_capacity(30);
+                for i in 0..=28 {
+                    let angle = i as f32 / 28.0 * std::f32::consts::TAU;
+                    let wobble = 1.0 + 0.10 * (3.0 * angle + phase as f32).sin() + 0.05 * (5.0 * angle - phase as f32 * 0.7).cos();
+                    let x = (cx + rx * size * angle.cos() * wobble) * width;
+                    let y = (cy + ry * size * angle.sin() * wobble) * height;
+                    points.push(PointF { X: x.clamp(margin, (width - margin).max(margin)), Y: y.clamp(margin, (height - margin).max(margin)) });
+                }
+                GdipDrawLines(graphics, pen, points.as_ptr(), points.len() as i32);
+            }
+        }
+        GdipDeletePen(pen);
     }
 }
 
