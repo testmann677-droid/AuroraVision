@@ -212,7 +212,7 @@ impl Draft {
             MicFile => SEPARATE[c.apart as usize].1.into(),
             DiscordVolume => format!("{}%", c.discord_volume),
             MicVolume => format!("{}%", c.mic_volume),
-            Updated => format!("{}%", c.pc_volume),
+            PcVolume => format!("{}%", c.pc_volume),
             OwnVolume if c.own_volume == 0 => "Off".into(),
             OwnVolume => format!("{}%", c.own_volume),
             Quality if c.quality > 0 => CONSTANT.iter().find(|q| q.0 == c.quality).map_or(format!("Constant {}", c.quality), |q| q.1.into()),
@@ -438,7 +438,7 @@ struct Form {
     /// What is saved now.
     original: RefCell<Config>,
     draft: RefCell<Draft>,
-    /// Shown at the bottom.
+    /// Shown in red at the bottom.
     error: RefCell<String>,
     focus: Cell<Option<Item>>,
     /// The focus outline shows only for people using the keyboard.
@@ -553,7 +553,7 @@ pub fn open(
             gdi_plus,
             glass,
             fade: Cell::new(1.0),
-            hover_mix: Cell::new(0.0),
+            hover_mix: Cell::new(1.0),
             toggled: Cell::new(None),
             fonts: Cell::new(make_fonts(dpi)),
             page: Cell::new(RECORDING),
