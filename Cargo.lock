@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aurora-vision"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "windows",
 ]
@@ -161,9 +161,6 @@ name = "windows-threading"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e1e41d72a0564ebe2cbb9487ed918acfc71d541683b84816a424dc3c7939592"
-dependencies = [
- "windows-link",
-]
 
 [[package]]
 name = "windows-time"
