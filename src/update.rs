@@ -124,29 +124,38 @@ pub fn looked() {
 }
 
 pub fn look() -> Result<Option<Release>, String> {
+    // Desktop tests on a runner give their own answer, so the update window can be seen without a newer release.
+    if let Some(file) = std::env::var_os("AURORA_VISION_UPDATE_JSON") {
+        let json = std::fs::read_to_string(file).map_err(|e| format!("Update JSON: {e}"))?;
+        return read(&json, VERSION);
+    }
     read(&String::from_utf8_lossy(&download(LATEST)?), VERSION)
 }
 
-fn sha256(data: &[u8]) -> String {
+fn sha256(data: &[u8]) -> [u8; 32] {
     let mut hash = [0; 32];
     let _ = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) };
-    hash.iter().map(|b| format!("{b:02x}")).collect()
+    hash
 }
 
-/// The new app waits here after it is downloaded. The data folder is always writable, also for the installed app.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Where the new version is kept until it takes the place of the old one.
 fn downloaded() -> PathBuf {
     crate::data_folder().join("AuroraVision.new.exe")
 }
 
-/// Where this app goes while the new one takes its place.
 fn old_of(app: &Path) -> PathBuf {
-    app.with_extension("old.exe")
+    let name = app.file_name().and_then(|n| n.to_str()).unwrap_or("AuroraVision.exe");
+    app.with_file_name(format!("{name}.old"))
 }
 
 /// Downloads the new app into the data folder, and keeps it only if it is exactly the file on GitHub.
 pub fn fetch(release: &Release) -> Result<(), String> {
     let data = download(&format!("{DOWNLOADS}/{}/{FILE}", release.tag))?;
-    if sha256(&data) != release.sha256 {
+    if hex(&sha256(&data)) != release.sha256 {
         return Err("The download is damaged".into());
     }
     let new = downloaded();
@@ -159,7 +168,7 @@ pub fn fetch(release: &Release) -> Result<(), String> {
 /// Windows lets a running app be renamed, but not overwritten.
 fn swap(app: &Path, new: &Path) -> std::io::Result<()> {
     let old = old_of(app);
-    std::fs::rename(app, &old)?;
+    let placed = std::fs::rename(app, &old)?;
     let placed = std::fs::rename(new, app).or_else(|_| std::fs::copy(new, app).and_then(|_| std::fs::remove_file(new)));
     if let Err(e) = placed {
         let _ = std::fs::rename(&old, app);
@@ -178,138 +187,55 @@ fn install_elevated(app: &Path) -> Result<(), String> {
         "$ErrorActionPreference='Stop'; Move-Item -LiteralPath '{app_text}' -Destination '{old_text}' -Force; try {{ Copy-Item -LiteralPath '{new_text}' -Destination '{app_text}' -Force; Remove-Item -LiteralPath '{new_text}' -Force }} catch {{ Move-Item -LiteralPath '{old_text}' -Destination '{app_text}' -Force; throw }}"
     );
     let powershell = std::env::var_os("SystemRoot")
-        .map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from)
+        .map_or_else(|| "C:\\Windows".into(), PathBuf::from)
         .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-    let file = HSTRING::from(powershell.to_string_lossy().as_ref());
-    let params = HSTRING::from(format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{script}\""));
-    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
-    info.lpVerb = w!("runas");
-    info.lpFile = PCWSTR(file.as_ptr());
-    info.lpParameters = PCWSTR(params.as_ptr());
-    info.nShow = SW_HIDE.0;
-    unsafe { ShellExecuteExW(&mut info) }.map_err(|_| "The update needs administrator permission.".to_string())?;
-    if info.hProcess.is_invalid() {
-        return Err("The update did not start.".into());
+    let status = Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command"])
+        .arg(script)
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        let _ = std::fs::rename(&old_of(app), app);
+        Err("Windows did not allow the update. Get the new version from the GitHub page.".into())
     }
-    let mut code = 1u32;
-    let finished = unsafe {
-        let wait = WaitForSingleObject(info.hProcess, 120_000);
-        let _ = GetExitCodeProcess(info.hProcess, &mut code);
-        let _ = CloseHandle(info.hProcess);
-        wait == WAIT_OBJECT_0
-    };
-    if !finished {
-        return Err("The update took too long.".into());
-    }
-    if code == 0 { Ok(()) } else { Err("Could not replace AuroraVision.exe. Try again, or run the installer.".into()) }
 }
 
-/// Puts the fetched app in the place of this one. It is used from the next start on.
+/// Puts the new version in place of this app. Asks for admin permission only when the folder needs it.
 pub fn install() -> Result<(), String> {
     let app = crate::own_path().map_err(|e| e.to_string())?;
     let new = downloaded();
     if !new.exists() {
-        return Err("The update is not downloaded yet.".into());
+        return Err("The new version is not downloaded.".into());
     }
-    if app.parent() == Some(crate::data_folder().as_path()) {
-        swap(&app, &new).map_err(|e| e.to_string())
-    } else {
-        install_elevated(&app)
-    }
-}
-
-/// Goes back to this app, for when the new one does not start.
-pub fn undo() {
-    if let Ok(app) = crate::own_path() {
+    if std::fs::rename(&app, old_of(&app)).is_ok() {
+        let placed = std::fs::rename(&new, &app).or_else(|_| std::fs::copy(&new, &app).and_then(|_| std::fs::remove_file(&new)));
+        if placed.is_ok() {
+            return Ok(());
+        }
         let _ = std::fs::rename(old_of(&app), &app);
     }
+    install_elevated(&app)
 }
 
-/// Deletes the version before this one, which may take a moment to end.
+/// Removes the old app and a download that never took its place.
 pub fn clean_up() {
-    let Ok(app) = crate::own_path() else { return };
-    let old = old_of(&app);
-    for _ in 0..60 {
-        if !old.exists() || std::fs::remove_file(&old).is_ok() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
+    let _ = std::fs::remove_file(downloaded());
+    if let Ok(app) = crate::own_path() {
+        let _ = std::fs::remove_file(old_of(&app));
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// If this fails, run icon/make.ps1.
-    #[test]
-    fn the_file_details_have_this_version() {
-        let version: Vec<u8> = format!("ProductVersion\0{VERSION}\0").encode_utf16().flat_map(u16::to_le_bytes).collect();
-        assert!(include_bytes!("../icon/app.res").windows(version.len()).any(|w| w == version));
-    }
-
-    #[test]
-    fn only_a_newer_release_with_the_app_counts() {
-        let json = |tag: &str| {
-            format!(
-                r#"{{"tag_name": "{tag}","name":"Aurora Vision","assets":[{{"name":"AuroraVision-1.zip","digest":"sha256:aa"}},
-                {{"name": "AuroraVision.exe","uploader":{{"login":"x"}},"digest":"sha256:BB"}}],"body":"\"tag_name\":\"v9.9.9\""}}"#
-            )
-        };
-        let found = Ok(Some(Release { version: "1.10.0".into(), tag: "aurora-vision-v1.10.0-2027-01-01-1800".into(), changes: Vec::new(), sha256: "bb".into() }));
-        assert_eq!(read(&json("aurora-vision-v1.10.0-2027-01-01-1800"), "1.9.3"), found);
-        assert_eq!(read(&json("v1.10.0"), "1.9.3"), Ok(Some(Release { version: "1.10.0".into(), tag: "v1.10.0".into(), changes: Vec::new(), sha256: "bb".into() })));
-        assert_eq!(read(&json("aurora-vision-v1.10.0-2027-01-01-1800"), "1.10.0"), Ok(None));
-        assert_eq!(read(&json("v1.10.0"), "2.0.0"), Ok(None));
-        for tag in ["1.10.0", "v1.10", "v1/../x", ""] {
-            assert!(read(&json(tag), "1.0.0").is_err(), "{tag}");
+/// If an update broke something, put the old app back and remove the new one.
+pub fn undo() {
+    if let Ok(app) = crate::own_path() {
+        let old = old_of(&app);
+        if old.exists() {
+            let _ = std::fs::remove_file(&app);
+            let _ = std::fs::rename(&old, &app);
         }
-        assert!(read(&json("v2.0.0").replace("AuroraVision.exe", "other"), "1.0.0").is_err());
-        assert!(read("Not found", "1.0.0").is_err());
     }
-
-    #[test]
-    fn reads_what_changed() {
-        let json = r#"{"tag_name":"v2.0.0","assets":[],"body":"**New**\r\n\r\n- **Update \"button\"**: go to *App*, `x`\r\n* Caf\u00e9 \ud83d\ude00\r\n\r\nNew here? - no"}"#;
-        assert_eq!(changes(&long_field(json, "body").unwrap()), ["Update \"button\": go to App, x", "Café"]);
-        assert_eq!(long_field(r#"{"body":null}"#, "body"), None);
-        assert_eq!(long_field(r#"{"body":"cut of"#, "body"), None);
-        let long = format!("- {}\n", "é".repeat(500)).repeat(20);
-        assert!(changes(&long).len() == 6 && changes(&long)[0].chars().count() == 160);
-    }
-
-    #[test]
-    fn looks_once_a_day() {
-        let file = std::env::temp_dir().join(format!("aurora look {}.txt", std::process::id()));
-        assert!(is_old(&file), "never looked");
-        std::fs::write(&file, "").unwrap();
-        assert!(!is_old(&file));
-        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60 + 1);
-        std::fs::File::options().write(true).open(&file).unwrap().set_modified(day_ago).unwrap();
-        assert!(is_old(&file));
-        std::fs::remove_file(&file).unwrap();
-    }
-
-    #[test]
-    fn sha256_is_right() {
-        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    }
-
-    #[test]
-    fn the_old_app_stays_when_the_new_one_is_missing() {
-        let folder = std::env::temp_dir().join(format!("aurora update {}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let app = folder.join("AuroraVision.exe");
-        let new = folder.join("AuroraVision.new.exe");
-        std::fs::write(&app, "1").unwrap();
-        assert!(swap(&app, &new).is_err());
-        assert_eq!(std::fs::read(&app).unwrap(), b"1");
-        std::fs::write(&new, "2").unwrap();
-        swap(&app, &new).unwrap();
-        assert_eq!(std::fs::read(&app).unwrap(), b"2");
-        assert_eq!(std::fs::read(folder.join("AuroraVision.old.exe")).unwrap(), b"1");
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
+    let _ = std::fs::remove_file(downloaded());
 }

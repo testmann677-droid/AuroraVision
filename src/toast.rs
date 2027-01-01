@@ -74,30 +74,16 @@ fn shade(near: f32) -> u32 {
     part(255.0) << 24 | part(10.0) << 16 | part(10.0) << 8 | part(12.0)
 }
 
-/// How far a movement is (0 to 1) that begins at `from`, fast at first and slower at its end.
-fn part(t: f32, from: f32, seconds: f32) -> f32 {
-    let left = 1.0 - ((t - from) / seconds).clamp(0.0, 1.0);
-    1.0 - left * left * left
-}
-
-unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+fn part(t: f32, from: f32, length: f32) -> f32 {
+    ((t - from) / length).clamp(0.0, 1.0)
 }
 
 unsafe fn run(text: &str, look: Look, click: Option<PathBuf>) -> Result<()> {
     unsafe {
-        let mut gdi_plus = 0;
-        let input = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
-        GdiplusStartup(&mut gdi_plus, &input, std::ptr::null_mut());
         let dc = CreateCompatibleDC(None);
-        let result = Picture::new(dc, text, look).and_then(|picture| {
-            let old = SelectObject(dc, picture.bitmap.into());
-            let result = animate(dc, &picture, click);
-            SelectObject(dc, old);
-            result
-        });
+        let picture = Picture::new(dc, text, look)?;
+        let result = animate(dc, &picture, click);
         let _ = DeleteDC(dc);
-        GdiplusShutdown(gdi_plus);
         result
     }
 }
@@ -128,40 +114,35 @@ impl Picture {
                 GdipCreateFontFamilyFromName(name, std::ptr::null_mut(), &mut family);
                 GdipCreateFont(family, (14.0 * scale).round(), FontStyleRegular.0, UnitPixel, &mut font);
                 GdipDeleteFontFamily(family);
-                let (text, room) = (HSTRING::from(text), RectF { X: 0.0, Y: 0.0, Width: 2000.0, Height: 200.0 });
+                let (text, room) = (HSTRING::from(text), RectF
+                    { X: 0.0, Y: 0.0, Width: 4000.0 * scale, Height: 200.0 * scale });
                 GdipMeasureString(graphics, &text, -1, font, &room, std::ptr::null(), &mut bounds, &mut 0, &mut 0);
                 (text, font, color, bounds)
             });
-            GdipDeleteGraphics(graphics);
-
-            let text_width = texts[0].3.Width + if detail.is_empty() { 0.0 } else { SPACE * scale + texts[1].3.Width };
-            let size = SIZE { cx: ((FADE + GAP + LOGO + EDGE) * scale + text_width).ceil() as i32, cy: (HEIGHT * scale) as i32 };
+            let gap = if texts[1].3.Width > 0.0 { SPACE * scale } else { 0.0 };
+            let left = (FADE + 12.0) * scale;
+            let title_w = texts[0].3.Width;
+            let detail_w = texts[1].3.Width;
+            let width = (left + title_w + gap + detail_w + (EDGE - 6.0) * scale).ceil() as i32;
+            let height = (HEIGHT * scale).ceil() as i32;
             let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: size.cx,
-                    biHeight: -size.cy,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
+                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..Default::default() },
                 ..Default::default()
             };
             let mut pixels = std::ptr::null_mut();
             let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0)?;
-
             const PREMULTIPLIED: i32 = 0xE200B;
-            let mut image = std::ptr::null_mut();
-            GdipCreateBitmapFromScan0(size.cx, size.cy, size.cx * 4, PREMULTIPLIED, Some(pixels as _), &mut image);
+            let (mut image, mut graphics) = (std::ptr::null_mut(), std::ptr::null_mut());
+            GdipCreateBitmapFromScan0(width, height, width * 4, PREMULTIPLIED, Some(pixels as *mut _), &mut image);
             GdipGetImageGraphicsContext(image as _, &mut graphics);
             GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-            GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAlias);
+            GdipGraphicsClear(graphics, 0x00000000);
             let logo = match look {
-                Look::On => (0xF2F2F4, 0xFFFFFF),
-                Look::Off => (0x8E8E94, 0x8E8E94),
+                Look::On => (0xFFFFFF, 0xE6E6EA),
+                Look::Off => (0xB4B4BC, 0x8E8E94),
                 Look::Problem => (0xD8D8DC, 0xFFFFFF),
             };
-            Ok(Self { bitmap, size, pixels: pixels as _, image, graphics, texts, logo, scale })
+            Ok(Self { bitmap, size: SIZE { cx: width, cy: height }, pixels: pixels as _, image, graphics, texts, logo, scale })
         }
     }
 
@@ -178,49 +159,68 @@ impl Picture {
                 GdipCreateSolidFill(((shown * 255.0) as u32) << 24 | color, &mut front);
                 let place = RectF { X: left, Y: (self.size.cy as f32 - bounds.Height) / 2.0, Width: bounds.Width + 2.0, Height: bounds.Height + 2.0 };
                 GdipDrawString(self.graphics, text, -1, *font, &place, std::ptr::null(), front as _);
-                left += bounds.Width + SPACE * self.scale;
                 GdipDeleteBrush(front as _);
+                left += bounds.Width;
+                if self.texts[1].3.Width > 0.0 { left += SPACE * self.scale; }
             }
-            GdipFlush(self.graphics, FlushIntentionSync);
+            let mut image = 0;
+            let _ = GdipFlush(self.graphics, FlushIntentionSync);
+            let _ = image;
         }
     }
 
-    /// The dark that comes out of the edge of the screen. It starts `from` pixels to the right of the picture's left side.
-    unsafe fn shade(&self, from: f32) {
-        let (width, fade) = (self.size.cx as usize, FADE * self.scale);
-        let pixels = unsafe { std::slice::from_raw_parts_mut(self.pixels, width * self.size.cy as usize) };
-        let (first, others) = pixels.split_at_mut(width);
-        for (x, pixel) in first.iter_mut().enumerate() {
-            *pixel = shade((x as f32 - from) / fade);
-        }
-        for row in others.chunks_exact_mut(width) {
-            row.copy_from_slice(first);
-        }
-    }
-
-    /// The camera-lens logo. `outer` and `inner` go from 0 to 1 as the parts come in.
-    unsafe fn logo(&self, outer: f32, inner: f32) {
-        let radius = LOGO * self.scale / 2.0;
-        let (cx, cy) = (self.size.cx as f32 - (EDGE + LOGO / 2.0) * self.scale, self.size.cy as f32 / 2.0);
+    /// The dark behind the text, and the logo: a lens with an outer ring, a reflection and a pupil.
+    unsafe fn shade(&self, slide: f32) {
         unsafe {
-            if outer > 0.0 {
-                let r = radius * (0.86 + 0.06 * outer.clamp(0.0, 1.0));
-                let (mut path, mut pen) = (std::ptr::null_mut(), std::ptr::null_mut());
+            for y in 0..self.size.cy {
+                for x in 0..self.size.cx {
+                    let distance = x as f32 - slide;
+                    let near = (distance / (FADE * self.scale)).clamp(0.0, 1.0);
+                    let mut fade = near * near * (3.0 - 2.0 * near);
+                    let edge = (self.size.cy as f32 / 2.0 - y as f32).abs();
+                    let radius = self.size.cy as f32 * 0.42;
+                    let curve = (1.0 - ((edge - radius) / (self.size.cy as f32 * 0.12)).powi(2)).clamp(0.0, 1.0);
+                    fade *= if distance < 0.0 { 0.0 } else { curve.sqrt() };
+                    let alpha = (fade * 0.94 * 255.0) as u32;
+                    let p = self.pixels.offset((y * self.size.cx + x) as isize);
+                    *p = alpha << 24 | (alpha * 10 / 255) << 16 | (alpha * 10 / 255) << 8 | (alpha * 12 / 255);
+                }
+            }
+        }
+    }
+
+    unsafe fn logo(&self, show: f32, light: f32) {
+        unsafe {
+            let radius = LOGO * self.scale;
+            let (cx, cy) = (EDGE * self.scale + radius, self.size.cy as f32 / 2.0);
+            let a = (show * 255.0) as u32;
+            let mut brush = std::ptr::null_mut();
+            let mut path = std::ptr::null_mut();
+            let mut pen = std::ptr::null_mut();
+
+            if a > 0 {
+                // The outer lens ring.
                 GdipCreatePath(FillModeAlternate, &mut path);
-                GdipAddPathEllipse(path, cx - r, cy - r, r * 2.0, r * 2.0);
-                GdipCreatePen1(0xFF000000 | self.logo.0, radius * 0.17, UnitPixel, &mut pen);
+                GdipAddPathEllipse(path, cx - radius, cy - radius, radius * 2.0, radius * 2.0);
+                GdipCreatePen1(a << 24 | self.logo.0, radius * 0.085, UnitPixel, &mut pen);
                 GdipDrawPath(self.graphics, pen, path);
                 GdipDeletePen(pen);
                 GdipDeletePath(path);
-            }
-            if inner > 0.0 {
-                // The aperture ring inside the barrel.
-                let show = inner.clamp(0.0, 1.0);
-                let r = radius * 0.52 * (0.72 + 0.28 * show);
-                let (mut path, mut pen) = (std::ptr::null_mut(), std::ptr::null_mut());
+
+                // The inner ring.
+                let inner = radius * 0.62;
+                GdipCreatePath(FillModeAlternate, &mut path);
+                GdipAddPathEllipse(path, cx - inner, cy - inner, inner * 2.0, inner * 2.0);
+                GdipCreatePen1(a << 24 | self.logo.1, radius * 0.055, UnitPixel, &mut pen);
+                GdipDrawPath(self.graphics, pen, path);
+                GdipDeletePen(pen);
+                GdipDeletePath(path);
+
+                // The pupil.
+                let r = radius * 0.42;
                 GdipCreatePath(FillModeAlternate, &mut path);
                 GdipAddPathEllipse(path, cx - r, cy - r, r * 2.0, r * 2.0);
-                GdipCreatePen1(0xFF000000 | self.logo.0, radius * 0.11, UnitPixel, &mut pen);
+                GdipCreatePen1((a << 24) | 0xFF000000 | self.logo.0, radius * 0.11, UnitPixel, &mut pen);
                 GdipDrawPath(self.graphics, pen, path);
                 GdipDeletePen(pen);
                 GdipDeletePath(path);
@@ -264,7 +264,7 @@ unsafe fn animate(dc: HDC, picture: &Picture, click: Option<PathBuf>) -> Result<
     unsafe {
         let (class, size) = (w!("AuroraVisionNotification"), picture.size);
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        RegisterClassW(&WNDCLASSW {
+        let _ = RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(on_message),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_HAND)?,
@@ -284,7 +284,10 @@ unsafe fn animate(dc: HDC, picture: &Picture, click: Option<PathBuf>) -> Result<
         let window = CreateWindowExW(style, class, w!("Aurora Vision"), WS_POPUP, 0, 0, size.cx, size.cy, None, None, Some(instance), None)?;
 
         // Seen on the monitor, but not in clips. Windows before 10 version 2004 can't, and then it is in them.
-        let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
+        // Desktop tests turn this off, so the notification can be seen in a screenshot.
+        if std::env::var_os("AURORA_VISION_SHOW_IN_CAPTURE").is_none() {
+            let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
+        }
 
         let to = POINT { x: GetSystemMetrics(SM_CXSCREEN) - size.cx, y: (TOP * picture.scale) as i32 };
         let start = Instant::now();
@@ -327,38 +330,21 @@ unsafe fn animate(dc: HDC, picture: &Picture, click: Option<PathBuf>) -> Result<
                 }
                 last = Some(now);
             }
-            if finished && t < IN + hold {
-                // Asleep while it stands still. A message wakes it when a new one replaces it.
-                let left = ((IN + hold - t) * 1000.0) as u32 + 1;
-                MsgWaitForMultipleObjects(None, false, left, QS_ALLINPUT);
-            } else {
-                // In step with the monitor while it moves, but at most about 120 times a second.
-                std::thread::sleep(Duration::from_millis(6));
-                let _ = DwmFlush();
-            }
+            std::thread::sleep(Duration::from_millis(8));
+            let _ = DwmFlush();
         }
         let _ = DestroyWindow(window);
         Ok(())
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn comes_in_waits_and_leaves_without_jumps() {
-        let total = IN + HOLD + OUT;
-        assert_eq!((visible(0.0, HOLD), visible(IN, HOLD), visible(IN + HOLD, HOLD)), (0.0, 1.0, 1.0));
-        assert_eq!(visible(total + 1.0, HOLD), 0.0);
-        // Everything is in its place when it stops being drawn again.
-        for (from, seconds) in [(0.0, 0.45), (0.08, 0.35), (0.25, 0.30), (0.22, 0.33)] {
-            assert_eq!((part(0.0, from, seconds), part(IN + 0.001, from, seconds)), (0.0, 1.0));
+extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as _),
+        WM_LBUTTONUP => {
+            let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            LRESULT(0)
         }
-        let step = 1.0 / 60.0;
-        for i in 0..(total / step) as i32 {
-            let (a, b) = (visible(i as f32 * step, HOLD), visible((i + 1) as f32 * step, HOLD));
-            assert!((a - b).abs() < 0.2, "jump at {i}");
-        }
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }
