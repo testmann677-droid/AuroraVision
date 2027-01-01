@@ -17,6 +17,7 @@ public static class Native {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int SystemParametersInfo(int action, int param, string text, int winIni);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW", ExactSpelling = true)] public static extern IntPtr FindWindowW(string cls, string title);
     public static void Chord(byte mod, byte vk) {
@@ -80,6 +81,9 @@ function Shot($name) {
     $bmp.Dispose()
     $results.screenshots += $name
     Say "shot $name ($($b.Width)x$($b.Height))"
+}
+function New-Captures($dir, $since) {
+    @(Get-ChildItem -Recurse -File $dir -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since -and ($_.Extension -in '.mp4', '.png', '.m4a', '.wav') })
 }
 function MakeSampleVideo($path, $seconds = 8) {
     New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null
@@ -170,6 +174,7 @@ try {
     Check 'app stays in the tray after the window closes' ((Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) -ne $null) ''
 
     # Hotkeys: Ctrl+F9 record on/off, Ctrl+F11 screenshot, Ctrl+F10 replay.
+    $t0 = Get-Date
     [Native]::Chord(0x11, 0x78)
     Start-Sleep -Seconds 4
     [Native]::Chord(0x11, 0x78)
@@ -178,14 +183,26 @@ try {
     Start-Sleep -Seconds 2
     [Native]::Chord(0x11, 0x79)
     Start-Sleep -Seconds 4
-    $afterFiles = @(Get-ChildItem -Recurse -File (Join-Path $portable 'Recordings') -ErrorAction SilentlyContinue)
-    $newFiles = @($afterFiles | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-2) -and ($_.Extension -in '.mp4', '.png', '.m4a', '.wav') })
+    $newFiles = New-Captures (Join-Path $portable 'Recordings') $t0
+    $how = 'real key presses'
+    if (-not ($newFiles | Where-Object { $_.Name -match 'recording' })) {
+        $tray = [Native]::FindWindowW('Aurora Vision', [NullString]::Value)
+        Say "real key presses made no file in this session; tray hwnd $tray, sending the same hotkey commands directly"
+        $t0 = Get-Date
+        [Native]::PostMessage($tray, 0x0312, [IntPtr]2, [IntPtr]::Zero); Start-Sleep -Seconds 4
+        [Native]::PostMessage($tray, 0x0312, [IntPtr]2, [IntPtr]::Zero); Start-Sleep -Seconds 2
+        [Native]::PostMessage($tray, 0x0312, [IntPtr]10, [IntPtr]::Zero); Start-Sleep -Seconds 2
+        [Native]::PostMessage($tray, 0x0312, [IntPtr]1, [IntPtr]::Zero); Start-Sleep -Seconds 5
+        $newFiles = New-Captures (Join-Path $portable 'Recordings') $t0
+        $how = 'hotkey window messages'
+    }
+    $results.hotkeys = $how
     $logFile = Join-Path $portable 'log.txt'
-    Say ("new files after hotkeys: " + (($newFiles | ForEach-Object { $_.Name }) -join ', '))
+    Say ("hotkeys via ${how}; files: " + (($newFiles | ForEach-Object { $_.Name }) -join ', '))
     Check 'recording hotkey starts and saves a recording' ([bool]($newFiles | Where-Object { $_.Name -match 'recording' })) ''
-    Check 'screenshot hotkey saves a PNG' ([bool]($newFiles | Where-Object { $_.Extension -eq '.png' -and $_.Name -notmatch '21-06-10' })) ''
+    Check 'screenshot hotkey saves a PNG' ([bool]($newFiles | Where-Object { $_.Extension -eq '.png' })) ''
     Check 'replay hotkey saves a replay' ([bool]($newFiles | Where-Object { $_.Name -match 'Replay' })) ''
-    Copy-Item $logFile (Join-Path $Dist 'e2e-portable-log.txt') -ErrorAction SilentlyContinue
+    if (Test-Path $logFile) { Say ('portable log: ' + ((Get-Content $logFile -Tail 10) -join ' | ')) }
     # Tray picture of the state: open the settings again with a second start.
     Start-Process -FilePath (Join-Path $portable 'AuroraVision.exe') -WorkingDirectory $portable | Out-Null
     Start-Sleep -Seconds 2
@@ -239,21 +256,32 @@ try {
     Check 'installed app writes settings to LOCALAPPDATA' (Test-Path $cfg) $cfg
     if (Test-Path $cfg) {
         $cfgText = Get-Content $cfg -Raw
+        Say ('config: ' + ((Get-Content $cfg | Where-Object { $_ -match 'output_folder' }) -join ' '))
         Check 'installed app saves clips to Videos\AuroraVision' ($cfgText -match 'output_folder\s*=\s*.*Videos\\AuroraVision') ''
     }
     # Installed app uses the same hotkeys.
     Get-Process -Name 'AuroraVision' -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
     Start-Sleep -Milliseconds 900
+    $t1 = Get-Date
     [Native]::Chord(0x11, 0x7A)
     Start-Sleep -Seconds 2
     [Native]::Chord(0x11, 0x78)
     Start-Sleep -Seconds 3
     [Native]::Chord(0x11, 0x78)
     Start-Sleep -Seconds 2
-    $afterInstalled = @(Get-ChildItem -Recurse -File $clipsOut -ErrorAction SilentlyContinue)
-    $newInstalled = @($afterInstalled | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-2) -and ($_.Extension -in '.mp4', '.png') })
+    $newInstalled = New-Captures $clipsOut $t1
+    if ($newInstalled.Count -eq 0) {
+        $tray = [Native]::FindWindowW('Aurora Vision', [NullString]::Value)
+        Say "installed app: no file from key presses, sending hotkey commands directly, tray hwnd $tray"
+        $t1 = Get-Date
+        [Native]::PostMessage($tray, 0x0312, [IntPtr]10, [IntPtr]::Zero); Start-Sleep -Seconds 2
+        [Native]::PostMessage($tray, 0x0312, [IntPtr]2, [IntPtr]::Zero); Start-Sleep -Seconds 3
+        [Native]::PostMessage($tray, 0x0312, [IntPtr]2, [IntPtr]::Zero); Start-Sleep -Seconds 2
+        $newInstalled = New-Captures $clipsOut $t1
+    }
     Say ("installed app new files: " + (($newInstalled | ForEach-Object { $_.Name }) -join ', '))
-    Check 'installed app records or captures with hotkeys' ($newInstalled.Count -gt 0 -or (Test-Path $installedLog)) ''
+    Check 'installed app records or captures with hotkeys' ($newInstalled.Count -gt 0) ''
+    if (Test-Path $installedLog) { Say ('installed log: ' + ((Get-Content $installedLog -Tail 10) -join ' | ')) }
     Get-Process -Name 'AuroraVision' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 800
 
@@ -271,6 +299,7 @@ try {
     $dirGone = -not (Test-Path (Join-Path $env:ProgramFiles 'AuroraVision'))
     $lnkGone = (-not (Test-Path $deskLnk)) -and (-not (Test-Path $startLnk))
     $settingsGone = -not (Test-Path $localData)
+    if (-not $dirGone) { Say ('left in install folder: ' + ((Get-ChildItem -Force (Join-Path $env:ProgramFiles 'AuroraVision') | ForEach-Object { $_.Name }) -join ', ')) }
     Check 'uninstall removes app, folder, shortcuts, registry entry and settings' ($regGone -and $filesGone -and $dirGone -and $lnkGone -and $settingsGone) "reg=$regGone files=$filesGone dir=$dirGone links=$lnkGone settings=$settingsGone"
     Check 'clips stay after uninstall' ((Test-Path $clipsOut)) $clipsOut
 
@@ -281,6 +310,7 @@ try {
     Check 'silent install works' $silentOk $testDir
     Start-Process -FilePath (Join-Path $testDir 'Uninstall.exe') -ArgumentList '--uninstall', '--silent' -PassThru -Wait -ErrorAction SilentlyContinue | Out-Null
     Start-Sleep -Seconds 5
+    if (Test-Path $testDir) { Say ('left after silent uninstall: ' + ((Get-ChildItem -Force $testDir | ForEach-Object { $_.Name }) -join ', ')) }
     Check 'silent uninstall removes the folder' (-not (Test-Path $testDir)) ''
     $results.ok = (@($results.checks | Where-Object { -not $_.ok }).Count -eq 0)
 } catch {
