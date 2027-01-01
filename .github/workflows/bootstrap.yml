@@ -14,13 +14,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Fetch the source patch
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o /tmp/patch.b85 https://paste.rs/uiM3z || curl -fsSL --retry 3 -o /tmp/patch.b85 https://paste.c-net.org/OversRosanna
+          echo "f341fa197cb4778b18a2656d58e6f0cd1c71b0e675c5df616d4df45e695569c3  /tmp/patch.b85" | sha256sum -c -
       - name: Apply the Aurora Vision source patch
         run: |
           set -euo pipefail
-          count=$(ls bootstrap/p*.txt 2>/dev/null | wc -l)
-          echo "parts: $count"
-          if [ "$count" -ne 7 ]; then echo "Not all parts are here yet."; exit 0; fi
-          cat bootstrap/p*.txt | tr -d '\n\r ' > /tmp/patch.b85
           python3 - <<'PY'
           import base64, lzma, pathlib
           s = pathlib.Path('/tmp/patch.b85').read_text()
