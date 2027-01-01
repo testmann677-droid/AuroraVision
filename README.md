@@ -4,6 +4,8 @@
 
 <p align="center">A very light instant replay and gameplay recorder for Windows, written in Rust.<br>Press a key and the last minute of your game is saved.</p>
 
+<p align="center">A clean glass interface with subtle contour lines and a new camera-lens logo, in the Aurora style.</p>
+
 <p align="center"><a href="https://github.com/testmann677-droid/AuroraVision/releases/latest/download/AuroraVision-Setup.exe">Download the installer</a> · <a href="https://github.com/testmann677-droid/AuroraVision/releases/latest/download/AuroraVision.exe">Download AuroraVision.exe</a> · <a href="https://github.com/testmann677-droid/AuroraVision/releases">All releases</a></p>
 
 One small file, no account, no ads, no watermark. It goes online only to look for a new version. If Discord is open, it can tell Discord on your PC which game you play; you can turn that off.
@@ -21,7 +23,7 @@ Aurora Vision ™ — Aurora Technologies.
 - **Clips page**: watch, trim, copy for Discord, or delete clips, also several at once, sorted by game
 - **Optimize**: one button that quits Medal, OBS and Overwolf (Outplayed)
 - **On and off with one key**, or by itself when a game opens and closes
-- **Starts with Windows**, with a clean dark look and white text
+- **Starts with Windows**, with a clean glass look, contour fade background and white text
 - **Your own mix**: game, microphone and notification volume
 - **Mouse on or off**, **stretched resolutions** that fill the whole video
 - **All hotkeys can be changed**, and there is a tray menu near the clock
@@ -36,7 +38,7 @@ Aurora Vision ™ — Aurora Technologies.
 
 The installed app keeps settings in `%LOCALAPPDATA%\AuroraVision` and clips in `Videos\AuroraVision`, so it works on a read-only Program Files folder. Windows may say "Windows protected your PC", because the app is new and not signed. Click **More info**, then **Run anyway**.
 
-Every release has its own dated tag, for example `aurora-vision-v1.0.0-2027-01-01-1800`. Older releases and their files stay on the [Releases page](https://github.com/testmann677-droid/AuroraVision/releases).
+Every release has its own dated tag, for example `aurora-vision-v1.1.0-2027-01-01-2000`. Older releases and their files stay on the [Releases page](https://github.com/testmann677-droid/AuroraVision/releases).
 
 ## Hotkeys
 
