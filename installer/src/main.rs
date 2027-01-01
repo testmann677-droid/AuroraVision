@@ -680,6 +680,9 @@ unsafe fn pick_folder(owner: HWND) -> Result<PathBuf> {
 fn run_gui() -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let gdi_input = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
+        let mut gdi_token = 0;
+        let _ = GdiplusStartup(&mut gdi_token, &gdi_input, std::ptr::null_mut());
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(on_message),
