@@ -1,11 +1,19 @@
 # Builds and releases Aurora Vision on Windows. Free GitHub runners only.
 # Every version gets its own dated tag and release. Older releases and their files are never touched.
+# On every push it also runs the desktop test on the real Windows desktop: it opens the app, every page,
+# every dropdown, the trim page, the tray menu, the update card, notifications and the installer, and
+# takes full-screen screenshots. A screenshots ZIP can be published as its own dated release by hand.
 name: Release
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_shots:
+        description: 'Publish the screenshots ZIP as a new dated release'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -39,6 +47,12 @@ jobs:
       - name: Build app, installer and zip
         shell: pwsh
         run: ./scripts/build.ps1
+      - name: Desktop test and screenshots
+        shell: pwsh
+        run: ./scripts/windows-e2e.ps1
+      - name: Rate screenshots
+        shell: pwsh
+        run: python scripts/rate_screenshots.py dist/screenshots
       - name: Publish release
         shell: pwsh
         env:
@@ -57,6 +71,72 @@ jobs:
           git tag $tag
           git push origin $tag
           gh release create $tag dist/AuroraVision.exe dist/AuroraVision-Setup.exe "dist/AuroraVision-$version.zip" RELEASE_NOTES.md --title "Aurora Vision $version" --notes-file RELEASE_NOTES.md --verify-tag
+      - name: Package screenshots
+        shell: pwsh
+        if: always()
+        run: |
+          $shots = @(Get-ChildItem dist/screenshots/*.png -ErrorAction SilentlyContinue)
+          if ($shots.Count -eq 0) { Write-Host 'No screenshots to package.'; exit 0 }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $stamp = Get-Date -Format 'yyyy-MM-dd-HHmm'
+          $tag = "aurora-vision-v$version-screenshots-$stamp"
+          $name = "AuroraVision-$version-screenshots-$stamp.zip"
+          $stage = 'dist/shots-package'
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "$stage/screenshots" | Out-Null
+          Copy-Item dist/screenshots/*.png "$stage/screenshots/"
+          foreach ($f in @('dist/screenshots-report.md', 'dist/ratings.json', 'dist/e2e-result.json', 'dist/e2e.log')) {
+            if (Test-Path $f) { Copy-Item $f $stage }
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name" -Force
+          $tag | Set-Content dist/shots-tag.txt
+          $name | Set-Content dist/shots-zip.txt
+          Write-Host "Packaged dist/$name for tag $tag"
+      - name: Publish screenshots release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_shots == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tag = (Get-Content dist/shots-tag.txt -Raw).Trim()
+          $zip = (Get-Content dist/shots-zip.txt -Raw).Trim()
+          if (-not $tag -or -not (Test-Path "dist/$zip")) { throw 'No packaged screenshots found' }
+          git config user.name 'Aurora CI'
+          git config user.email 'ci@users.noreply.github.com'
+          git tag $tag
+          git push origin $tag
+          $notes = "Screenshots of Aurora Vision on the GitHub Windows runner.`n`nThe ZIP holds every full-screen screenshot, the ratings and the test result. The Aurora Vision exe and installer stay in their own release."
+          gh release create $tag "dist/$zip" dist/screenshots-report.md --title "Aurora Vision $version screenshots" --notes "$notes" --latest=false --verify-tag
+      - name: Keep screenshots on ci-shots branch
+        shell: pwsh
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path dist/screenshots)) { Write-Host 'No screenshots to keep.'; exit 0 }
+          $stage = Join-Path $env:TEMP 'aurora-ci-shots'
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item dist/screenshots/*.png $stage
+          foreach ($f in @('dist/e2e-result.json', 'dist/e2e.log', 'dist/screenshots-report.md', 'dist/ratings.json', 'dist/shots-tag.txt', 'dist/shots-zip.txt')) {
+            if (Test-Path $f) { Copy-Item $f (Join-Path $stage (Split-Path $f -Leaf)) }
+          }
+          git config user.name 'Aurora CI'
+          git config user.email 'ci@users.noreply.github.com'
+          Remove-Item -Recurse -Force dist/screenshots, dist/e2e-result.json, dist/e2e.log, dist/screenshots-report.md, dist/ratings.json -ErrorAction SilentlyContinue
+          git fetch origin ci-shots 2>$null
+          if ($LASTEXITCODE -eq 0) { git checkout -B ci-shots origin/ci-shots } else { git checkout --orphan ci-shots; git rm -rf --cached . 2>$null }
+          Remove-Item -Recurse -Force dist/screenshots -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force dist/screenshots | Out-Null
+          Copy-Item "$stage/*.png" dist/screenshots/
+          foreach ($f in @('e2e-result.json', 'e2e.log', 'screenshots-report.md', 'ratings.json', 'shots-tag.txt', 'shots-zip.txt')) {
+            if (Test-Path (Join-Path $stage $f)) { Copy-Item (Join-Path $stage $f) (Join-Path dist $f) }
+          }
+          $toAdd = @('dist/e2e-result.json', 'dist/e2e.log', 'dist/screenshots', 'dist/screenshots-report.md', 'dist/ratings.json') | Where-Object { Test-Path $_ }
+          git add -f $toAdd
+          git commit -m "Screenshots from run $env:GITHUB_RUN_ID" --allow-empty
+          git push origin ci-shots
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -65,4 +145,9 @@ jobs:
             dist/AuroraVision.exe
             dist/AuroraVision-Setup.exe
             dist/*.zip
+            dist/e2e-result.json
+            dist/e2e.log
+            dist/screenshots/*.png
+            dist/screenshots-report.md
+            dist/ratings.json
           if-no-files-found: ignore

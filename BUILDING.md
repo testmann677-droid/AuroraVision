@@ -15,4 +15,4 @@ The app is then `target\x86_64-pc-windows-gnullvm\release\aurora-vision.exe`. `c
 
 `powershell -ExecutionPolicy Bypass -File scripts/build.ps1` builds everything: `dist\AuroraVision.exe`, `dist\AuroraVision-Setup.exe` and `dist\AuroraVision-<version>.zip`.
 
-`powershell -ExecutionPolicy Bypass -File scripts/windows-e2e.ps1` runs an optional desktop test on Windows: it opens every page, takes full-screen screenshots, tests the hotkeys, installs, runs the installed app and uninstalls. The release workflow does not run it.
+`powershell -ExecutionPolicy Bypass -File scripts/windows-e2e.ps1` runs the desktop test on Windows: it opens every page, every dropdown, the trim page, the tray menu, the update card, notifications and the installer, takes full-screen screenshots, tests the hotkeys, installs, runs the installed app and uninstalls. The release workflow runs it and rates the screenshots. Set the manual `publish_shots` input of the workflow to publish the screenshots ZIP as its own dated release.

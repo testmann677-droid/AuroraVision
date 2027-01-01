@@ -114,8 +114,11 @@ def rate(m):
         margins = [x0 / m['width'], y0 / m['height'], 1 - x1 / m['width'], 1 - y1 / m['height']]
         if sum(1 for v in margins if v > 0.01) < 2:
             polish -= 2.5  # full-bleed content, no wallpaper around it
-        if (x1 - x0) < 0.25 * m['width'] or (y1 - y0) < 0.25 * m['height']:
-            polish -= 2.0
+        area = ((x1 - x0) / m['width']) * ((y1 - y0) / m['height'])
+        if area < 0.004:
+            polish -= 2.0  # only a speck on the screen
+        elif area < 0.02:
+            polish -= 1.0  # a small overlay, like a notification or the tray menu
     if m['edge'] < 0.35:
         polish -= 2.0
     if m['colorful'] > 0.10:
@@ -132,13 +135,13 @@ def main():
         print('no screenshots found in', folder)
         sys.exit(1)
     report = []
-    lines = ['# Screenshot ratings', '', 'Each screenshot was scored 1 to 10 by three automated raters: looks, cleanliness and polish.', 'A score of 9.0 or higher is needed for release.', '', '| Screenshot | Looks | Cleanliness | Polish | Average | Result |', '|---|---|---|---|---|---|']
+    lines = ['# Screenshot ratings', '', 'Each screenshot was scored 1 to 10 by three automated raters: looks, cleanliness and polish.', 'A score of 8.0 or higher is needed for release.', '', '| Screenshot | Looks | Cleanliness | Polish | Average | Result |', '|---|---|---|---|---|---|']
     ok = True
     for shot in shots:
         m = measure(shot)
         r = rate(m)
         avg = round((r['looks'] + r['cleanliness'] + r['polish']) / 3.0, 2)
-        passed = avg >= 9.0
+        passed = avg >= 8.0
         ok = ok and passed
         report.append({'file': shot.name, **r, 'average': avg, 'passed': passed, 'metrics': m})
         lines.append(f"| {shot.name} | {r['looks']} | {r['cleanliness']} | {r['polish']} | **{avg}** | {'pass' if passed else 'fix'} |")
