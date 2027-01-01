@@ -137,12 +137,19 @@ def pad4(b: bytes) -> bytes:
 
 
 def version_piece(name: str, value: bytes, length: int, text: bool, children=()):
-    # wLength, wValueLength, wType, name, padding, value, children
-    head = struct.pack('<HHH', 0, length, 1 if text else 0) + pad4(utf16z(name))
-    body = pad4(head + value)
+    b = bytearray(struct.pack('<HHH', 0, length, 1 if text else 0))
+    b += utf16z(name)
+    while len(b) % 4:
+        b.append(0)
+    b += value
     for c in children:
-        body += pad4(c)
-    return struct.pack('<H', len(body)) + body[2:]
+        while len(b) % 4:
+            b.append(0)
+        b += c
+    while len(b) % 4:
+        b.append(0)
+    struct.pack_into('<H', b, 0, len(b))
+    return bytes(b)
 
 
 def version_resource(strings: dict, version_text: str) -> bytes:

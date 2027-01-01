@@ -832,8 +832,17 @@ mod tests {
     #[test]
     fn the_card_of_the_monitor_can_be_used() {
         let Some((first, card, _)) = screens::card(screens::main()) else { return };
+        // Machines without a graphics card, like CI runners, only offer the Microsoft Basic Render Driver.
+        let soft = unsafe { card.GetDesc1() }.is_ok_and(|d| {
+            let name: String = d.Description.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect();
+            name.starts_with("Microsoft Basic")
+        });
+        if soft {
+            return;
+        }
         assert!(create_device(Some(&card)).is_ok(), "card {first}");
     }
+
     use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_FULL, MFShutdown, MFStartup};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
