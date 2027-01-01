@@ -12,28 +12,12 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
 public static class Native {
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int SystemParametersInfo(int action, int param, string text, int winIni);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-    public static void Click(int x, int y) {
-        SetCursorPos(x, y);
-        System.Threading.Thread.Sleep(120);
-        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
-    }
-    public static void Hover(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(60); }
-    public static void Key(byte vk) {
-        keybd_event(vk, 0, 0, UIntPtr.Zero);
-        System.Threading.Thread.Sleep(60);
-        keybd_event(vk, 0, 2, UIntPtr.Zero);
-    }
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
     public static void Chord(byte mod, byte vk) {
         keybd_event(mod, 0, 0, UIntPtr.Zero);
         System.Threading.Thread.Sleep(80);
@@ -42,10 +26,15 @@ public static class Native {
         keybd_event(vk, 0, 2, UIntPtr.Zero);
         keybd_event(mod, 0, 2, UIntPtr.Zero);
     }
-    public static int[] WindowRect(IntPtr hwnd) {
-        RECT r;
-        if (GetWindowRect(hwnd, out r)) { return new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top }; }
-        return new int[] { 0, 0, 0, 0 };
+    public static void Move(IntPtr hwnd, int x, int y) {
+        SendMessage(hwnd, 0x0200, IntPtr.Zero, new IntPtr((y << 16) | (x & 0xFFFF)));
+    }
+    public static void ClickOn(IntPtr hwnd, int x, int y) {
+        IntPtr lp = new IntPtr((y << 16) | (x & 0xFFFF));
+        SendMessage(hwnd, 0x0200, IntPtr.Zero, lp);
+        SendMessage(hwnd, 0x0201, new IntPtr(1), lp);
+        System.Threading.Thread.Sleep(40);
+        SendMessage(hwnd, 0x0202, IntPtr.Zero, lp);
     }
 }
 "@
@@ -81,9 +70,6 @@ function Shot($name) {
     $bmp.Dispose()
     $results.screenshots += $name
     Say "shot $name ($($b.Width)x$($b.Height))"
-}
-function Rect($p) {
-    return [Native]::WindowRect($p.MainWindowHandle)
 }
 function MakeSampleVideo($path, $seconds = 8) {
     New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null
@@ -145,35 +131,32 @@ try {
     $win = Wait-Window 'AuroraVision' 20
     Check 'portable app opens its window' ($null -ne $win) ''
     if (-not $win) { throw 'The Aurora Vision window did not open' }
-    [void][Native]::SetForegroundWindow($win.MainWindowHandle)
-    Start-Sleep -Milliseconds 900
-    $r = Rect $win
-    Say ("window at {0},{1} {2}x{3}" -f $r[0], $r[1], $r[2], $r[3])
-    $x0 = $r[0]; $y0 = $r[1]
+    $app = $win.MainWindowHandle
+    [void][Native]::SetForegroundWindow($app)
+    Start-Sleep -Milliseconds 1200
     $pages = @(@('01-recording', 82), @('02-clips', 120), @('03-screenshots', 158), @('04-audio', 196), @('05-hotkeys', 234), @('06-settings', 272), @('07-help', 310))
     foreach ($pg in $pages) {
-        [void][Native]::Hover($x0 + 70, $y0 + $pg[1])
+        [Native]::Move($app, 70, $pg[1])
         Start-Sleep -Milliseconds 260
-        [void][Native]::Click($x0 + 70, $y0 + $pg[1])
+        [Native]::ClickOn($app, 70, $pg[1])
         Start-Sleep -Milliseconds 850
         Shot $pg[0]
     }
     # Clips page again, then open Trim on the first card (scissors icon).
-    [void][Native]::Click($x0 + 70, $y0 + 120)
+    [Native]::ClickOn($app, 70, 120)
     Start-Sleep -Milliseconds 1600
-    [void][Native]::Hover($x0 + 320, $y0 + 217)
+    [Native]::Move($app, 320, 217)
     Start-Sleep -Milliseconds 300
-    [void][Native]::Click($x0 + 320, $y0 + 217)
+    [Native]::ClickOn($app, 320, 217)
     Start-Sleep -Milliseconds 2600
     Shot '08-trim'
     Check 'trim page opens for a real clip' ((Test-Path (Join-Path $shotsDir '08-trim.png')) -and ((Get-Item (Join-Path $shotsDir '08-trim.png')).Length -gt 15000)) ''
     # Back from trim, then close the settings window so the global hotkeys work.
-    [void][Native]::Click($x0 + 70, $y0 + 82)
+    [Native]::ClickOn($app, 70, 82)
     Start-Sleep -Milliseconds 500
-    [void][Native]::Click($x0 + 590, $y0 + 28)
+    [Native]::ClickOn($app, 590, 28)
     Start-Sleep -Milliseconds 1200
-    $stillOpen = [Native]::WindowRect($win.MainWindowHandle)
-    Check 'settings window closes to the tray' (($stillOpen[2] -eq 0) -or (-not $win.HasExited -and $win.MainWindowHandle -eq 0)) "rect=$($stillOpen[2])x$($stillOpen[3])"
+    Check 'settings window closes to the tray' (-not [Native]::IsWindow($app)) "alive=$([Native]::IsWindow($app))"
     Check 'app stays in the tray after the window closes' ((Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) -ne $null) ''
 
     # Hotkeys: Ctrl+F9 record on/off, Ctrl+F11 screenshot, Ctrl+F10 replay.
@@ -197,7 +180,7 @@ try {
     Start-Process -FilePath (Join-Path $portable 'AuroraVision.exe') -WorkingDirectory $portable | Out-Null
     Start-Sleep -Seconds 2
     Shot '09-recording-live'
-    # RAM and CPU while idle with the window closed.
+    # RAM and CPU while idle.
     Start-Sleep -Seconds 1
     $pp = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
     if ($pp) {
@@ -215,19 +198,17 @@ try {
     $iwin = Wait-Window 'AuroraVision-Setup' 20
     Check 'setup opens its window' ($null -ne $iwin) ''
     if (-not $iwin) { throw 'The setup window did not open' }
-    [void][Native]::SetForegroundWindow($iwin.MainWindowHandle)
-    Start-Sleep -Milliseconds 900
-    $ir = Rect $iwin
-    Say ("setup window at {0},{1} {2}x{3}" -f $ir[0], $ir[1], $ir[2], $ir[3])
+    $inst = $iwin.MainWindowHandle
+    [void][Native]::SetForegroundWindow($inst)
+    Start-Sleep -Milliseconds 1800
     Shot '10-installer-welcome'
-    $scale = $ir[2] / 580.0
-    [void][Native]::Hover([int]($ir[0] + 432 * $scale + 50 * $scale), [int]($ir[1] + 330 * $scale + 19 * $scale))
-    Start-Sleep -Milliseconds 250
+    [Native]::Move($inst, 490, 349)
+    Start-Sleep -Milliseconds 400
     Shot '11-installer-hover'
-    [void][Native]::Click([int]($ir[0] + 432 * $scale + 58 * $scale), [int]($ir[1] + 330 * $scale + 19 * $scale))
-    Start-Sleep -Milliseconds 700
+    [Native]::ClickOn($inst, 490, 349)
+    Start-Sleep -Milliseconds 150
     Shot '12-installer-installing'
-    Start-Sleep -Milliseconds 2400
+    Start-Sleep -Milliseconds 4000
     Shot '13-installer-done'
     $installedOk = (Test-Path $installedExe) -and (Test-Path (Join-Path $env:ProgramFiles 'AuroraVision\installed.txt')) -and (Test-Path (Join-Path $env:ProgramFiles 'AuroraVision\Uninstall.exe'))
     Check 'installer puts the app, marker and uninstaller in Program Files' $installedOk (Join-Path $env:ProgramFiles 'AuroraVision')
@@ -237,7 +218,7 @@ try {
     $startLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Aurora Vision.lnk'
     Check 'desktop and Start Menu shortcuts exist' ((Test-Path $deskLnk) -and (Test-Path $startLnk)) ''
     # Finish launches the installed app.
-    [void][Native]::Click([int]($ir[0] + 432 * $scale + 58 * $scale), [int]($ir[1] + 330 * $scale + 19 * $scale))
+    [Native]::ClickOn($inst, 490, 349)
     Start-Sleep -Seconds 3
     $running = Get-Process -Name 'AuroraVision' -ErrorAction SilentlyContinue
     Check 'installed app runs after setup' ($null -ne $running) ''
@@ -249,9 +230,9 @@ try {
         $cfgText = Get-Content $cfg -Raw
         Check 'installed app saves clips to Videos\AuroraVision' ($cfgText -match 'output_folder\s*=\s*.*Videos\\AuroraVision') ''
     }
-    # Installed app uses the same hotkeys, then quits.
+    # Installed app uses the same hotkeys.
     Get-Process -Name 'AuroraVision' -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
-    Start-Sleep -Milliseconds 700
+    Start-Sleep -Milliseconds 900
     [Native]::Chord(0x11, 0x7A)
     Start-Sleep -Seconds 2
     [Native]::Chord(0x11, 0x78)
@@ -266,9 +247,12 @@ try {
     Start-Sleep -Milliseconds 800
 
     # ---------- uninstall ----------
+    # A clip the user made stays through the uninstall.
+    New-Item -ItemType Directory -Force -Path $clipsOut | Out-Null
+    Copy-Item (Join-Path $desk 'Desktop 2026-12-31 21-05-44.mp4') (Join-Path $clipsOut 'Desktop 2027-01-01 17-50-00.mp4') -ErrorAction SilentlyContinue
     $uninst = Join-Path $env:ProgramFiles 'AuroraVision\Uninstall.exe'
-    $up = Start-Process -FilePath $uninst -ArgumentList '--uninstall', '--silent' -PassThru -Wait
-    Start-Sleep -Seconds 2
+    Start-Process -FilePath $uninst -ArgumentList '--uninstall', '--silent' -PassThru -Wait | Out-Null
+    Start-Sleep -Seconds 4
     $regGone = -not (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AuroraVision')
     $filesGone = -not (Test-Path $installedExe)
     $dirGone = -not (Test-Path (Join-Path $env:ProgramFiles 'AuroraVision'))
@@ -279,11 +263,11 @@ try {
 
     # ---------- silent install/uninstall, used for quick repairs and by scripts ----------
     $testDir = Join-Path $work 'SilentInstall'
-    & $setup --silent --dir $testDir --no-desktop --no-startmenu
+    Start-Process -FilePath $setup -ArgumentList '--silent', '--dir', $testDir, '--no-desktop', '--no-startmenu' -PassThru -Wait | Out-Null
     $silentOk = (Test-Path (Join-Path $testDir 'AuroraVision.exe')) -and (Test-Path (Join-Path $testDir 'Uninstall.exe'))
     Check 'silent install works' $silentOk $testDir
-    & (Join-Path $testDir 'Uninstall.exe') --uninstall --silent
-    Start-Sleep -Seconds 2
+    Start-Process -FilePath (Join-Path $testDir 'Uninstall.exe') -ArgumentList '--uninstall', '--silent' -PassThru -Wait -ErrorAction SilentlyContinue | Out-Null
+    Start-Sleep -Seconds 4
     Check 'silent uninstall removes the folder' (-not (Test-Path $testDir)) ''
     $results.ok = (@($results.checks | Where-Object { -not $_.ok }).Count -eq 0)
 } catch {
