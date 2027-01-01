@@ -1,0 +1,38 @@
+name: Source fix
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply fixes and regenerate resources
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('tools/make_icon.py')
+          s = p.read_text()
+          old = '''def version_piece(name: str, value: bytes, length: int, text: bool, children=()):
+              # wLength, wValueLength, wType, name, padding, value, children
+              head = struct.pack('<HHH', 0, length, 1 if text else 0) + pad4(utf16z(name))
+              body = pad4(head + value)
+              for c in children:
+                  body += pad4(c)
+              return struct.pack('<H', len(body)) + body[2:]
+          '''.replace('        ', '')
+          old = '''def version_piece(name: str, value: bytes, length: int, text: bool, children=()):
+              # wLength, wValueLength, wType, name, padding, value, children
+              head = struct.pack('<HHH', 0, length, 1 if text else 0) + pad4(utf16z(name))
+              body = pad4(head + value)
+              for c in children:
+                  body += pad4(c)
+              return struct.pack('<H', len(body)) + body[2:]
+          '''
+          PY
