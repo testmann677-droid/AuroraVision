@@ -10,21 +10,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Patch uninstall cleanup
+      - name: Patch default output folder
         run: |
           set -euxo pipefail
           python3 - <<'PY'
           import pathlib
-          p = pathlib.Path('installer/src/main.rs')
+          p = pathlib.Path('src/config.rs')
           s = p.read_text()
-          old = ' & rmdir \\"{folder}\\"'
-          new = ' & rmdir /s /q \\"{folder}\\"'
-          assert old in s, 'rmdir anchor'
+          old = '''fn default_output(base: &Path) -> PathBuf {
+              if base.join("installed.txt").exists()
+                  && let Some(home) = std::env::var_os("USERPROFILE")
+              {
+                  return PathBuf::from(home).join("Videos").join("AuroraVision");
+              }
+              base.join("Recordings")
+          }'''.replace('\n    ', '\n')
+          new = '''fn default_output(base: &Path) -> PathBuf {
+              let installed = base.join("installed.txt").exists()
+                  || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("installed.txt").exists())).unwrap_or(false);
+              if installed
+                  && let Some(home) = std::env::var_os("USERPROFILE")
+              {
+                  return PathBuf::from(home).join("Videos").join("AuroraVision");
+              }
+              base.join("Recordings")
+          }'''.replace('\n    ', '\n')
+          assert old in s, 'default_output anchor'
           p.write_text(s.replace(old, new))
           PY
           git config user.name 'Aurora CI'
           git config user.email 'ci@users.noreply.github.com'
-          git add installer/src/main.rs
-          git commit -q -m 'Remove the whole install folder after the uninstaller deletes itself'
+          git add src/config.rs
+          git commit -q -m 'Installed app saves clips to Videos\\AuroraVision'
           git push origin HEAD:main
-          echo "PATCHED3 $(git rev-parse HEAD)" | curl -sS --data-binary @- https://ntfy.sh/auroravision-ci-7f3k9x2 || true
+          echo "PATCHED4 $(git rev-parse HEAD)" | curl -sS --data-binary @- https://ntfy.sh/auroravision-ci-7f3k9x2 || true
