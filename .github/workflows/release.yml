@@ -119,6 +119,9 @@ jobs:
             dist/e2e-result.json
             dist/screenshots-report.md
             test.log
+            build.log
+            e2e-console.log
+            rating.log
             ci-failure.log
           if-no-files-found: ignore
       - name: Publish failure log for the maintainer
@@ -132,8 +135,12 @@ jobs:
           if (-not (Test-Path ci-failure.log)) { "The job failed before the scripts wrote a log." | Out-File ci-failure.log }
           "Run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" | Out-File ci-failure.log -Append
           "Commit: $env:GITHUB_SHA" | Out-File ci-failure.log -Append
-          try { curl.exe -sS --data-binary "@ci-failure.log" https://ntfy.sh/auroravision-ci-7f3k9x2 | Out-Null } catch {}
+          if (Test-Path test.log) { "`n--- test.log ---" | Out-File ci-failure.log -Append; Get-Content test.log -Tail 120 | Out-File ci-failure.log -Append }
+          if (Test-Path build.log) { "`n--- build.log ---" | Out-File ci-failure.log -Append; Get-Content build.log -Tail 60 | Out-File ci-failure.log -Append }
+          if (Test-Path rating.log) { "`n--- rating.log ---" | Out-File ci-failure.log -Append; Get-Content rating.log -Tail 40 | Out-File ci-failure.log -Append }
+          curl.exe -sS --data-binary "@ci-failure.log" https://ntfy.sh/auroravision-ci-7f3k9x2 | Out-Null
           git checkout -B ci-status
-          git add -f ci-failure.log test.log build.log rating.log e2e-console.log 2>$null
+          git add -f ci-failure.log
+          foreach ($f in 'test.log','build.log','rating.log','e2e-console.log') { if (Test-Path $f) { git add -f $f } }
           git commit -m "CI failure log for run $env:GITHUB_RUN_ID" --allow-empty
           git push -f origin ci-status
