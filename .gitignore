@@ -1,0 +1,10 @@
+/target
+/installer/target
+/dist
+/ci-failure.log
+/test.log
+/build.log
+/e2e-console.log
+/rating.log
+/release-notes.md
+*.new

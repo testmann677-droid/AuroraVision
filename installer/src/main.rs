@@ -1,0 +1,738 @@
+#![windows_subsystem = "windows"]
+//! Aurora Vision Setup. Installs the app into Program Files, makes shortcuts and an uninstall entry,
+//! and removes everything again with --uninstall. The look matches the app: black, grey, white and rounded.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::result::Result::{Err, Ok};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::GdiPlus::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, Result, w};
+
+const PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.exe"));
+const LICENSE: &str = include_str!(concat!(env!("OUT_DIR"), "/LICENSE"));
+const THIRD_PARTY: &str = include_str!(concat!(env!("OUT_DIR"), "/THIRD-PARTY.md"));
+const VERSION: &str = include_str!(concat!(env!("OUT_DIR"), "/version.txt"));
+
+const WIDTH: i32 = 580;
+const HEIGHT: i32 = 392;
+const BACK: u32 = 0x17171A;
+const CARD: u32 = 0x0A0A0B;
+const LINE: u32 = 0x26262A;
+const TEXT: u32 = 0xF2F2F4;
+const DIM: u32 = 0x9A9AA0;
+const TRACK: u32 = 0x34343A;
+const WHITE: u32 = 0xFFFFFF;
+const ON_PRIMARY: u32 = 0x0B0B0D;
+const HOVER: u32 = 0x252529;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const NO_WINDOW: u32 = 0x08000000;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Btn {
+    Change,
+    Desktop,
+    StartMenu,
+    Install,
+    Cancel,
+    Finish,
+    Remove,
+    Close,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Welcome,
+    Installing,
+    Done,
+    RemoveWelcome,
+    Removing,
+    Removed,
+}
+
+struct App {
+    page: Page,
+    hover: Option<Btn>,
+    target: PathBuf,
+    desktop: bool,
+    start_menu: bool,
+    /// 0 to 4 while installing or removing.
+    step: usize,
+    /// 0 to 1.
+    progress: f32,
+    error: String,
+    uninstall: bool,
+    launched: bool,
+    fade: f32,
+}
+
+thread_local! {
+    static APP: RefCell<App> = RefCell::new(App {
+        page: Page::Welcome,
+        hover: None,
+        target: default_folder(),
+        desktop: true,
+        start_menu: true,
+        step: 0,
+        progress: 0.0,
+        error: String::new(),
+        uninstall: false,
+        launched: false,
+        fade: 0.0,
+    });
+}
+
+fn default_folder() -> PathBuf {
+    let base = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Program Files"));
+    base.join("AuroraVision")
+}
+
+fn local_folder() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("AuroraVision")
+}
+
+fn desktop_lnk() -> PathBuf {
+    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Desktop").join("Aurora Vision.lnk")
+}
+
+fn start_lnk() -> PathBuf {
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("Aurora Vision.lnk")
+}
+
+fn uninstall_lnk() -> PathBuf {
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("Uninstall Aurora Vision.lnk")
+}
+
+fn hidden(command: &mut Command) -> std::process::Output {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(NO_WINDOW).output().unwrap_or_else(|e| std::process::Output { status: Default::default(), stdout: Vec::new(), stderr: e.to_string().into_bytes() })
+}
+
+fn reg_add(name: &str, kind: &str, value: &str) {
+    let key = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\AuroraVision";
+    let _ = hidden(Command::new("reg").args(["add", key, "/v", name, "/t", kind, "/d", value, "/f"]));
+}
+
+fn shortcut(lnk: &Path, target: &Path, args: &str, icon: &Path) -> std::result::Result<(), String> {
+    if let Some(parent) = lnk.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let esc = |s: &str| s.replace('\'', "''");
+    let ps = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{}'; $s.WorkingDirectory='{}'; $s.IconLocation='{},0'; $s.Description='Aurora Vision'; $s.Save()",
+        esc(&lnk.display().to_string()),
+        esc(&target.display().to_string()),
+        esc(args),
+        esc(&target.parent().unwrap_or(Path::new(".")).display().to_string()),
+        esc(&icon.display().to_string()),
+    );
+    let out = hidden(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps]));
+    if out.status.success() { Ok(()) } else { Err(format!("Could not make the shortcut {}: {}", lnk.display(), String::from_utf8_lossy(&out.stderr))) }
+}
+
+/// One of the four things installing does. Returns false when there is nothing (more) to do.
+fn install_step(app: &App, step: usize) -> std::result::Result<bool, String> {
+    let target = &app.target;
+    match step {
+        0 => {
+            std::fs::create_dir_all(target).map_err(|e| format!("Cannot create {}: {e}", target.display()))?;
+            std::fs::create_dir_all(local_folder()).map_err(|e| format!("Cannot create {}: {e}", local_folder().display()))?;
+        }
+        1 => {
+            if PAYLOAD.is_empty() {
+                return Err("This installer has no AuroraVision.exe inside.".into());
+            }
+            std::fs::write(target.join("AuroraVision.exe"), PAYLOAD).map_err(|e| format!("Cannot write AuroraVision.exe: {e}"))?;
+            let _ = std::fs::write(target.join("LICENSE"), LICENSE);
+            let _ = std::fs::write(target.join("THIRD-PARTY.md"), THIRD_PARTY);
+            std::fs::write(target.join("installed.txt"), "Aurora Vision is installed in this folder. Settings are kept in %LOCALAPPDATA%\\AuroraVision.\r\n")
+                .map_err(|e| format!("Cannot write installed.txt: {e}"))?;
+        }
+        2 => {
+            let exe = target.join("AuroraVision.exe");
+            if app.desktop {
+                shortcut(&desktop_lnk(), &exe, "", &exe)?;
+            }
+            if app.start_menu {
+                shortcut(&start_lnk(), &exe, "", &exe)?;
+                let uninst = target.join("Uninstall.exe");
+                let _ = shortcut(&uninstall_lnk(), &uninst, "--uninstall", &exe);
+            }
+        }
+        3 => {
+            let exe = match std::env::current_exe() {
+                Ok(e) => e,
+                Err(e) => return Err(format!("Cannot find this installer: {e}")),
+            };
+            let _ = std::fs::copy(&exe, target.join("Uninstall.exe"));
+            let _ = std::fs::write(local_folder().join("installed.txt"), "Aurora Vision is installed.\r\n");
+            let exe_text = target.join("AuroraVision.exe").display().to_string();
+            let uninst_text = format!("\"{}\" --uninstall", target.join("Uninstall.exe").display());
+            reg_add("DisplayName", "REG_SZ", "Aurora Vision");
+            reg_add("DisplayVersion", "REG_SZ", VERSION.trim());
+            reg_add("Publisher", "REG_SZ", "Aurora Technologies");
+            reg_add("DisplayIcon", "REG_SZ", &exe_text);
+            reg_add("InstallLocation", "REG_SZ", &target.display().to_string());
+            reg_add("UninstallString", "REG_SZ", &uninst_text);
+            reg_add("QuietUninstallString", "REG_SZ", &format!("{uninst_text} --silent"));
+            reg_add("EstimatedSize", "REG_DWORD", &((PAYLOAD.len() / 1024).max(1024)).to_string());
+            reg_add("NoModify", "REG_DWORD", "1");
+            reg_add("NoRepair", "REG_DWORD", "1");
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn uninstall_step(app: &App, step: usize) -> std::result::Result<bool, String> {
+    let target = &app.target;
+    let target = if target.join("AuroraVision.exe").exists() || target.join("installed.txt").exists() { target.clone() } else { default_folder() };
+    match step {
+        0 => {
+            let _ = hidden(Command::new("taskkill").args(["/IM", "AuroraVision.exe", "/F"]));
+            let _ = std::fs::remove_file(desktop_lnk());
+            let _ = std::fs::remove_file(start_lnk());
+            let _ = std::fs::remove_file(uninstall_lnk());
+        }
+        1 => {
+            let _ = hidden(Command::new("reg").args(["delete", r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\AuroraVision", "/f"]));
+            let _ = hidden(Command::new("reg").args(["delete", r"HKCU\Software\AuroraVision", "/f"]));
+            let _ = hidden(Command::new("reg").args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Aurora Vision", "/f"]));
+        }
+        2 => {
+            for name in ["AuroraVision.exe", "AuroraVision.old.exe", "AuroraVision.new.exe", "Uninstall.exe", "installed.txt", "LICENSE", "THIRD-PARTY.md", "config.txt", "log.txt", "update.txt"] {
+                let _ = std::fs::remove_file(target.join(name));
+            }
+            let _ = std::fs::remove_dir(&target);
+        }
+        3 => {
+            // Settings and the log are removed. Clips in Videos\AuroraVision stay, because they are the user's.
+            let _ = std::fs::remove_dir_all(local_folder());
+            if let Ok(exe) = std::env::current_exe() {
+                let path = exe.display().to_string();
+                let cmd = format!("/c ping 127.0.0.1 -n 2 > nul & del /f /q \"{path}\"");
+                let _ = hidden(Command::new("cmd").args(["/c", &cmd]));
+            }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn install_now(target: &Path, desktop: bool, start_menu: bool) -> std::result::Result<(), String> {
+    let app = App { page: Page::Installing, hover: None, target: target.into(), desktop, start_menu, step: 0, progress: 0.0, error: String::new(), uninstall: false, launched: false, fade: 1.0 };
+    for step in 0..4 {
+        install_step(&app, step)?;
+    }
+    Ok(())
+}
+
+fn uninstall_now(target: &Path) -> std::result::Result<(), String> {
+    let app = App { page: Page::Removing, hover: None, target: target.into(), desktop: false, start_menu: false, step: 0, progress: 0.0, error: String::new(), uninstall: true, launched: false, fade: 1.0 };
+    for step in 0..4 {
+        uninstall_step(&app, step)?;
+    }
+    Ok(())
+}
+
+// ---------- drawing ----------
+
+fn color(rgb: u32) -> u32 {
+    0xFF000000 | rgb
+}
+
+fn px(dpi: i32, n: i32) -> f32 {
+    (n * dpi / 96) as f32
+}
+
+struct Paint {
+    graphics: *mut GpGraphics,
+    dc: HDC,
+    dpi: i32,
+    }
+
+impl Paint {
+    fn p(&self, n: i32) -> f32 {
+        px(self.dpi, n)
+    }
+
+    unsafe fn round(&self, x: f32, y: f32, w: f32, h: f32, r: f32, rgb: u32, filled: bool) {
+        unsafe {
+            let mut path = std::ptr::null_mut();
+            GdipCreatePath(FillModeAlternate, &mut path);
+            let d = r * 2.0;
+            for (ax, ay, start) in [(x, y, 180.0), (x + w - d, y, 270.0), (x + w - d, y + h - d, 0.0), (x, y + h - d, 90.0)] {
+                GdipAddPathArc(path, ax, ay, d, d, start, 90.0);
+            }
+            GdipClosePathFigure(path);
+            if filled {
+                let mut brush = std::ptr::null_mut();
+                GdipCreateSolidFill(color(rgb), &mut brush);
+                GdipFillPath(self.graphics, brush as _, path);
+                GdipDeleteBrush(brush as _);
+            } else {
+                let mut pen = std::ptr::null_mut();
+                GdipCreatePen1(color(rgb), 1.5 * self.dpi as f32 / 96.0, UnitPixel, &mut pen);
+                GdipDrawPath(self.graphics, pen, path);
+                GdipDeletePen(pen);
+            }
+            GdipDeletePath(path);
+        }
+    }
+
+    /// Draws text and returns its width and height. A color of 0 only measures it.
+    unsafe fn text(&self, text: &str, size: f32, bold: bool, rgb: u32, x: f32, y: f32, width: f32, align: &str) -> (f32, f32) {
+        unsafe {
+            let (mut family, mut font, mut bounds) = (std::ptr::null_mut(), std::ptr::null_mut(), RectF::default());
+            let face = if bold { w!("Segoe UI Semibold") } else { w!("Segoe UI") };
+            GdipCreateFontFamilyFromName(face, std::ptr::null_mut(), &mut family);
+            GdipCreateFont(family, size * self.dpi as f32 / 96.0, FontStyleRegular.0, UnitPixel, &mut font);
+            GdipDeleteFontFamily(family);
+            let (htext, room) = (HSTRING::from(text), RectF { X: x, Y: y, Width: width, Height: 2000.0 });
+            GdipMeasureString(self.graphics, &htext, -1, font, &room, std::ptr::null(), &mut bounds, &mut 0, &mut 0);
+            if rgb != 0 {
+                let dx = match align {
+                    "center" => (width - bounds.Width) / 2.0,
+                    "right" => width - bounds.Width,
+                    _ => 0.0,
+                };
+                let place = RectF { X: x + dx, Y: y, Width: width, Height: bounds.Height + 4.0 };
+                let mut brush = std::ptr::null_mut();
+                GdipCreateSolidFill(color(rgb), &mut brush);
+                GdipDrawString(self.graphics, &htext, -1, font, &place, std::ptr::null(), brush as _);
+                GdipDeleteBrush(brush as _);
+            }
+            GdipDeleteFont(font);
+            (bounds.Width, bounds.Height)
+        }
+    }
+}
+
+fn button_areas(dpi: i32, page: Page) -> Vec<(Btn, [f32; 4])> {
+    let p = |n: i32| px(dpi, n);
+    let y = p(330);
+    let h = p(38);
+    match page {
+        Page::Welcome => vec![
+            (Btn::Change, [p(402), p(176), p(102), p(34)]),
+            (Btn::Desktop, [p(32), p(234), p(220), p(30)]),
+            (Btn::StartMenu, [p(32), p(270), p(250), p(30)]),
+            (Btn::Cancel, [p(322), y, p(100), h]),
+            (Btn::Install, [p(432), y, p(116), h]),
+        ],
+        Page::Done => vec![(Btn::Finish, [p(432), y, p(116), h])],
+        Page::RemoveWelcome => vec![(Btn::Cancel, [p(322), y, p(100), h]), (Btn::Remove, [p(432), y, p(116), h])],
+        Page::Removed => vec![(Btn::Close, [p(432), y, p(116), h])],
+        _ => vec![],
+    }
+}
+
+fn hit(dpi: i32, page: Page, x: f32, y: f32) -> Option<Btn> {
+    button_areas(dpi, page).into_iter().find(|(_, [bx, by, bw, bh])| x >= *bx && x <= bx + bw && y >= *by && y <= by + bh).map(|(b, _)| b)
+}
+
+unsafe fn paint(window: HWND, dpi: i32) {
+    unsafe {
+        let app = APP.with(|a| {
+            let a = a.borrow();
+            (a.page, a.hover, a.target.display().to_string(), a.desktop, a.start_menu, a.step, a.progress, a.error.clone(), a.fade)
+        });
+        let (page, hover, target, desktop, start_menu, _step, progress, error, fade) = app;
+        let w = (px(dpi, WIDTH).round() as i32).max(1);
+        let h = (px(dpi, HEIGHT).round() as i32).max(1);
+        let dc = CreateCompatibleDC(None);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        let mut pixels = std::ptr::null_mut();
+        let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0) else {
+            let _ = DeleteDC(dc);
+            return;
+        };
+        let old = SelectObject(dc, bitmap.into());
+        let (mut image, mut graphics) = (std::ptr::null_mut(), std::ptr::null_mut());
+        const PREMULTIPLIED: i32 = 0xE200B;
+        GdipCreateBitmapFromScan0(w, h, w * 4, PREMULTIPLIED, Some(pixels as _), &mut image);
+        GdipGetImageGraphicsContext(image as _, &mut graphics);
+        GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+        GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAlias);
+        GdipGraphicsClear(graphics, color(BACK));
+        let g = Paint { graphics, dc, dpi };
+        let p = |n: i32| px(dpi, n);
+
+        // Logo, name and version.
+        if let Ok(icon) = load_icon(1, p(46).round() as i32) {
+            let _ = DrawIconEx(dc, p(32).round() as i32, p(24).round() as i32, icon, p(46).round() as i32, p(46).round() as i32, 0, None, DI_NORMAL);
+            let _ = DestroyIcon(icon);
+        }
+        g.text("Aurora Vision", 22.0, true, WHITE, p(90), p(22), p(300), "left");
+        g.text("Setup", 13.5, false, DIM, p(91), p(50), p(300), "left");
+
+        let draw_button = |btn: Btn, area: [f32; 4], label: &str, primary: bool| {
+            let over = hover == Some(btn);
+            let [x, y, bw, bh] = area;
+            if primary {
+                g.round(x, y, bw, bh, p(9), if over { WHITE } else { 0xE8E8EA }, true);
+                g.text(label, 14.0, true, ON_PRIMARY, x, y + (bh - p(19)) / 2.0 - 1.0, bw, "center");
+            } else {
+                if over {
+                    g.round(x, y, bw, bh, p(9), HOVER, true);
+                }
+                g.round(x, y, bw, bh, p(9), if over { 0x6A6A70 } else { TRACK }, false);
+                g.text(label, 14.0, false, if over { WHITE } else { TEXT }, x, y + (bh - p(19)) / 2.0 - 1.0, bw, "center");
+            }
+        };
+        let draw_switch = |btn: Btn, area: [f32; 4], label: &str, on: bool| {
+            let [x, y, _bw, bh] = area;
+            let over = hover == Some(btn);
+            let (l, t, r, b) = (x, y + (bh - 22.0) / 2.0, x + p(40), y + (bh + 22.0) / 2.0);
+            if over {
+                g.round(l - p(4), t - p(4), r - l + p(8), b - t + p(8), p(15), HOVER, true);
+            }
+            g.round(l, t, r - l, b - t, p(11), if on { 0xE8E8EA } else { TRACK }, true);
+            let kx = if on { r - p(11) } else { l + p(11) };
+            let mut brush = std::ptr::null_mut();
+            GdipCreateSolidFill(color(if on { ON_PRIMARY } else { DIM }), &mut brush);
+            GdipFillEllipse(graphics, brush as _, kx - p(7), (t + b) / 2.0 - p(7), p(14), p(14));
+            GdipDeleteBrush(brush as _);
+            g.text(label, 14.5, false, if over { WHITE } else { TEXT }, r + p(12), y + (bh - p(20)) / 2.0 - 1.0, p(300), "left");
+        };
+
+        match page {
+            Page::Welcome => {
+                g.text("Install Aurora Vision", 25.0, true, WHITE, p(32), p(94), p(500), "left");
+                g.text("The light instant replay and gameplay recorder for Windows.", 14.0, false, DIM, p(32), p(132), p(500), "left");
+                // Install folder card.
+                g.round(p(32), p(166), p(516), p(52), p(10), CARD, true);
+                g.round(p(32), p(166), p(516), p(52), p(10), LINE, false);
+                g.text("INSTALL FOLDER", 10.5, true, DIM, p(46), p(175), p(320), "left");
+                let shown = if target.len() > 56 { format!("...{}", &target[target.len() - 53..]) } else { target.clone() };
+                g.text(&shown, 13.5, false, TEXT, p(46), p(192), p(346), "left");
+                draw_button(Btn::Change, button_areas(dpi, page)[0].1, "Change...", false);
+                draw_switch(Btn::Desktop, button_areas(dpi, page)[1].1, "Desktop shortcut", desktop);
+                draw_switch(Btn::StartMenu, button_areas(dpi, page)[2].1, "Start Menu shortcut", start_menu);
+                draw_button(Btn::Cancel, button_areas(dpi, page)[3].1, "Cancel", false);
+                draw_button(Btn::Install, button_areas(dpi, page)[4].1, "Install", true);
+            }
+            Page::Installing | Page::Removing => {
+                let installing = page == Page::Installing;
+                let steps = if installing {
+                    ["Creating folders", "Copying Aurora Vision", "Adding shortcuts", "Registering Aurora Vision", "Finishing"]
+                } else {
+                    ["Closing Aurora Vision", "Removing shortcuts and registry entries", "Deleting app files", "Removing settings", "Finishing"]
+                };
+                g.text(if installing { "Installing Aurora Vision" } else { "Removing Aurora Vision" }, 25.0, true, WHITE, p(32), p(106), p(500), "left");
+                let at = ((progress * 4.0).floor() as usize).min(4);
+                g.text(steps[at], 14.5, false, DIM, p(32), p(146), p(500), "left");
+                let (l, t, r) = (p(32), p(190), p(548));
+                g.round(l, t, r - l, p(8), p(4), TRACK, true);
+                g.round(l, t, ((r - l) * progress).max(p(8)), p(8), p(4), 0xE8E8EA, true);
+                g.text(&format!("{}%", (progress * 100.0).round() as u32), 14.0, false, TEXT, p(32), p(212), p(516), "right");
+            }
+            Page::Done => {
+                g.text("Aurora Vision is installed", 25.0, true, WHITE, p(32), p(106), p(500), "left");
+                if error.is_empty() {
+                    g.text("Settings open on first start. Clips are saved in Videos\\AuroraVision.", 14.5, false, DIM, p(32), p(148), p(500), "left");
+                    g.text(&format!("Version {VERSION}"), 13.5, false, DIM, p(32), p(178), p(500), "left");
+                } else {
+                    g.text(&error, 14.0, false, WHITE, p(32), p(148), p(500), "left");
+                }
+                draw_button(Btn::Finish, button_areas(dpi, page)[0].1, "Finish", true);
+            }
+            Page::RemoveWelcome => {
+                g.text("Remove Aurora Vision", 25.0, true, WHITE, p(32), p(110), p(500), "left");
+                g.text("This removes the app, its shortcuts and its settings.", 14.5, false, DIM, p(32), p(152), p(500), "left");
+                g.text("Your clips in Videos\\AuroraVision stay.", 14.5, false, DIM, p(32), p(176), p(500), "left");
+                draw_button(Btn::Cancel, button_areas(dpi, page)[0].1, "Cancel", false);
+                draw_button(Btn::Remove, button_areas(dpi, page)[1].1, "Remove", true);
+            }
+            Page::Removed => {
+                g.text("Aurora Vision was removed", 25.0, true, WHITE, p(32), p(106), p(500), "left");
+                g.text("Thank you for using Aurora Vision.", 14.5, false, DIM, p(32), p(148), p(500), "left");
+                if !error.is_empty() {
+                    g.text(&error, 14.0, false, WHITE, p(32), p(176), p(500), "left");
+                }
+                draw_button(Btn::Close, button_areas(dpi, page)[0].1, "Close", true);
+            }
+        }
+        // Fade in from the background when the window opens or the page changes.
+        if fade < 1.0 {
+            let alpha = ((1.0 - fade) * 255.0).round().clamp(0.0, 255.0) as u32;
+            let mut brush = std::ptr::null_mut();
+            GdipCreateSolidFill(alpha << 24 | BACK, &mut brush);
+            GdipFillRectangleI(graphics, brush as _, 0, 0, w, h);
+            GdipDeleteBrush(brush as _);
+        }
+        GdipDeleteGraphics(graphics);
+        GdipDisposeImage(image as _);
+        let screen = GetDC(Some(window));
+        let _ = BitBlt(screen, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY);
+        ReleaseDC(Some(window), screen);
+        SelectObject(dc, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+    }
+}
+
+fn load_icon(id: usize, size: i32) -> Result<HICON> {
+    unsafe {
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        let icon = LoadImageW(Some(instance), PCWSTR(id as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR)?;
+        Ok(HICON(icon.0))
+    }
+}
+
+unsafe fn start_work(window: HWND) {
+    unsafe {
+        let step = APP.with(|a| {
+            let mut a = a.borrow_mut();
+            a.progress = 0.0;
+            a.step = 0;
+            a.error.clear();
+        });
+        let _ = step;
+        let _ = SetTimer(Some(window), 1, 16, None);
+    }
+}
+
+/// Runs one step of installing or removing and moves the progress bar to it.
+fn advance(app: &mut App) -> bool {
+    if app.step >= 4 {
+        return false;
+    }
+    let result = if app.uninstall { uninstall_step(app, app.step) } else { install_step(app, app.step) };
+    if let Err(e) = result {
+        app.error = e;
+        app.page = if app.uninstall { Page::Removed } else { Page::Done };
+        return false;
+    }
+    app.step += 1;
+    app.step >= 4
+}
+
+unsafe extern "system" fn on_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let dpi = GetDpiForWindow(window).max(96) as i32;
+        match message {
+            WM_NCHITTEST => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut rect = RECT::default();
+                let _ = GetWindowRect(window, &mut rect);
+                let page = APP.with(|a| a.borrow().page);
+                let hit_btn = hit(dpi, page, (x - rect.left) as f32, (y - rect.top) as f32).is_some();
+                return LRESULT(if hit_btn { HTCLIENT } else { HTCAPTION } as isize);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                let _ = BeginPaint(window, &mut paint);
+                paint_present(window, dpi);
+                let _ = EndPaint(window, &paint);
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32 as f32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 as f32;
+                let hover = APP.with(|a| {
+                    let mut a = a.borrow_mut();
+                    let h = hit(dpi, a.page, x, y);
+                    let changed = h != a.hover;
+                    a.hover = h;
+                    changed
+                });
+                if hover {
+                    let _ = InvalidateRect(Some(window), None, false);
+                }
+                let mut leave = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: window, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut leave);
+            }
+            WM_MOUSELEAVE => {
+                APP.with(|a| a.borrow_mut().hover = None);
+                let _ = InvalidateRect(Some(window), None, false);
+            }
+            WM_LBUTTONUP => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32 as f32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 as f32;
+                let (btn, page) = APP.with(|a| {
+                    let a = a.borrow();
+                    (hit(dpi, a.page, x, y), a.page)
+                });
+                match (btn, page) {
+                    (Some(Btn::Change), Page::Welcome) => {
+                        if let Ok(folder) = pick_folder(window) {
+                            APP.with(|a| a.borrow_mut().target = folder);
+                            let _ = InvalidateRect(Some(window), None, false);
+                        }
+                    }
+                    (Some(Btn::Desktop), Page::Welcome) => {
+                        APP.with(|a| {
+                            let mut a = a.borrow_mut();
+                            a.desktop = !a.desktop;
+                        });
+                        let _ = InvalidateRect(Some(window), None, false);
+                    }
+                    (Some(Btn::StartMenu), Page::Welcome) => {
+                        APP.with(|a| {
+                            let mut a = a.borrow_mut();
+                            a.start_menu = !a.start_menu;
+                        });
+                        let _ = InvalidateRect(Some(window), None, false);
+                    }
+                    (Some(Btn::Install), Page::Welcome) => {
+                        APP.with(|a| {
+                            let mut a = a.borrow_mut();
+                            a.page = Page::Installing;
+                            a.step = 0;
+                            a.progress = 0.0;
+                            a.error.clear();
+                        });
+                        start_work(window);
+                        let _ = InvalidateRect(Some(window), None, false);
+                    }
+                    (Some(Btn::Remove), Page::RemoveWelcome) => {
+                        APP.with(|a| {
+                            let mut a = a.borrow_mut();
+                            a.page = Page::Removing;
+                            a.uninstall = true;
+                            a.step = 0;
+                            a.progress = 0.0;
+                            a.error.clear();
+                        });
+                        start_work(window);
+                        let _ = InvalidateRect(Some(window), None, false);
+                    }
+                    (Some(Btn::Finish), Page::Done) => {
+                        let (target, ok) = APP.with(|a| {
+                            let a = a.borrow();
+                            (a.target.clone(), a.error.is_empty())
+                        });
+                        if ok {
+                            let _ = Command::new(target.join("AuroraVision.exe")).spawn();
+                        }
+                        let _ = DestroyWindow(window);
+                    }
+                    (Some(Btn::Close), Page::Removed) | (Some(Btn::Cancel), _) => {
+                        let _ = DestroyWindow(window);
+                    }
+                    _ => {}
+                }
+            }
+            WM_TIMER if wparam.0 == 1 => {
+                let stop = APP.with(|a| {
+                    let mut a = a.borrow_mut();
+                    a.fade = (a.fade + 0.14).min(1.0);
+                    let busy = matches!(a.page, Page::Installing | Page::Removing);
+                    if busy {
+                        a.progress = (a.progress + 0.022).min(1.0);
+                        let threshold = (a.step as f32 + 0.35) / 4.0;
+                        if a.progress >= threshold && a.step < 4 {
+                            let finished = advance(&mut a);
+                            if finished {
+                                a.progress = 1.0;
+                            }
+                        }
+                    }
+                    !matches!(a.page, Page::Installing | Page::Removing) && a.fade >= 1.0
+                });
+                let _ = InvalidateRect(Some(window), None, false);
+                if stop {
+                    let _ = KillTimer(Some(window), 1);
+                }
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(window);
+            }
+            WM_DESTROY => PostQuitMessage(0),
+            _ => return DefWindowProcW(window, message, wparam, lparam),
+        }
+        LRESULT(0)
+    }
+}
+
+unsafe fn paint_present(window: HWND, dpi: i32) {
+    unsafe {
+        paint(window, dpi);
+    }
+}
+
+unsafe fn pick_folder(owner: HWND) -> Result<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+        dialog.Show(Some(owner))?;
+        let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let text = name.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(name.0 as _));
+        Ok(PathBuf::from(text))
+    }
+}
+
+fn run_gui() -> Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(on_message),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: w!("AuroraVisionSetup"),
+            ..Default::default()
+        });
+        let mut desk = RECT::default();
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut desk as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default());
+        let dpi = GetDpiForSystem() as i32;
+        let dpi = dpi.max(96).min(((desk.bottom - desk.top) * 96 / HEIGHT).max(96)).min(((desk.right - desk.left) * 96 / WIDTH).max(96));
+        let (w, h) = ((WIDTH * dpi / 96), (HEIGHT * dpi / 96));
+        let window = CreateWindowExW(WS_EX_APPWINDOW, w!("AuroraVisionSetup"), w!("Aurora Vision Setup"), WS_POPUP | WS_SYSMENU, (desk.left + desk.right - w) / 2, (desk.top + desk.bottom - h) / 2, w, h, None, None, Some(instance), None)?;
+        let _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as _, 4);
+        let _ = SetWindowRgn(window, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, 16 * dpi / 96, 16 * dpi / 96)), true);
+        let _ = ShowWindow(window, SW_SHOW);
+        let _ = SetForegroundWindow(window);
+        let _ = SetTimer(Some(window), 1, 16, None);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        Ok(())
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |name: &str| args.iter().any(|a| a == name);
+    let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let silent = has("--silent") || has("/S");
+    let uninstall = has("--uninstall");
+    let target = value("--dir").map(PathBuf::from).unwrap_or_else(default_folder);
+    if silent {
+        let result = if uninstall { uninstall_now(&target) } else { install_now(&target, !has("--no-desktop"), !has("--no-startmenu")) };
+        if let Err(e) = result {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    APP.with(|a| {
+        let mut a = a.borrow_mut();
+        a.target = target;
+        a.uninstall = uninstall;
+        if uninstall {
+            a.page = Page::RemoveWelcome;
+        }
+    });
+    if let Err(e) = run_gui() {
+        eprintln!("{}", e.message());
+        std::process::exit(1);
+    }
+}
